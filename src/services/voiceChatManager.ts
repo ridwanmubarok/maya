@@ -27,6 +27,7 @@ import axios from "axios";
 import { Readable } from "stream";
 import { askNvidia } from "./aiClient";
 import { voiceReceiverManager } from "./voiceReceiverManager";
+import { geminiLiveVoiceManager } from "./geminiLiveVoice";
 import { logger } from "../utils/logger";
 
 // Configure ffmpeg-static binary path for prism-media
@@ -390,6 +391,7 @@ PANDUAN KETAT:
 
     this.sessions.delete(guildId);
     this.voiceHistory.delete(guildId);
+    geminiLiveVoiceManager.closeSession(guildId);
     logger.info(`VoiceChatManager: Maya keluar dari Voice Channel guild ${guildId}`);
     return true;
   }
@@ -776,6 +778,40 @@ PANDUAN KETAT:
       logger.error(`VoiceChatManager: Gagal memutar TTS untuk "${textToSpeak}":`, error);
       session.isSpeaking = false;
       this.processQueue(guildId);
+    }
+  }
+
+  /**
+   * Play a live 48kHz Stereo PCM audio stream directly (used by Gemini Live API)
+   */
+  public async playRawPcmStream(guildId: string, pcm48kStereoStream: Readable): Promise<boolean> {
+    const session = this.sessions.get(guildId);
+    if (!session) return false;
+
+    if (session.connection.state.status !== VoiceConnectionStatus.Ready) {
+      try {
+        await entersState(session.connection, VoiceConnectionStatus.Ready, 15_000);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    session.lastActivityTimestamp = Date.now();
+    session.isSpeaking = true;
+
+    try {
+      const resource = createAudioResource(pcm48kStereoStream, {
+        inputType: StreamType.Raw,
+        inlineVolume: true
+      });
+      resource.volume?.setVolume(1.0);
+      session.player.play(resource);
+      logger.info(`[GeminiLive] Memutar audio stream langsung di Voice Channel "${session.channelName}"`);
+      return true;
+    } catch (err) {
+      logger.error(`[GeminiLive] Gagal memutar raw PCM stream:`, err);
+      session.isSpeaking = false;
+      return false;
     }
   }
 

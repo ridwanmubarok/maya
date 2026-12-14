@@ -2,6 +2,7 @@ import { Events, VoiceState } from "discord.js";
 import { BotEvent } from "../types";
 import { handleVoiceStateUpdate } from "../services/voiceRewardManager";
 import { voiceChatManager } from "../services/voiceChatManager";
+import { tempVoiceManager } from "../services/tempVoiceManager";
 import { broadcastLandingActivity } from "../services/dashboard";
 import { bonfireManager } from "../services/bonfireManager";
 
@@ -10,6 +11,7 @@ const event: BotEvent = {
   async execute(oldState: VoiceState, newState: VoiceState) {
     handleVoiceStateUpdate(oldState, newState);
     voiceChatManager.handleMemberJoin(oldState, newState);
+    tempVoiceManager.handleVoiceStateUpdate(oldState, newState);
     bonfireManager.handleVoiceEvent(oldState, newState);
 
     try {

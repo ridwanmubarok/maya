@@ -9,6 +9,7 @@ import { handleStoryWordMessage } from "../services/storyManager";
 import { handlePantunMessage } from "../services/pantunManager";
 import { askNvidia } from "../services/aiClient";
 import { voiceChatManager } from "../services/voiceChatManager";
+import { tempVoiceManager } from "../services/tempVoiceManager";
 import { academicSearchService, parseAcademicQuery, createJournalEmbed } from "../services/academicSearchService";
 import { searchScholarships, createScholarshipEmbed, searchFreeCourses, createCourseEmbed } from "../services/eduScraper";
 import { fetchIndonesianNews, createNewsEmbed } from "../services/newsScraper";
@@ -482,6 +483,46 @@ const event: BotEvent = {
               content: "Kamu belum masuk ke Voice Channel nih! Masuk ke salah satu voice channel dulu ya, nanti Maya langsung join nemenin! 🎧",
               allowedMentions: { repliedUser: true }
             }).catch(() => {});
+            return;
+          }
+        }
+
+        // 2b. Natural Mention Intent: Create Temporary Voice Channel
+        if (
+          /(?:buat(?:in|kan)?|bikin(?:in|kan)?|create)\s+(?:temp(?:orary)?\s+)?(?:voice|vc|room\s+voice|channel\s+voice)(?:\s+sementara)?/i.test(userPrompt) ||
+          /(?:temp(?:orary)?\s+voice|voice\s+sementara|room\s+sementara)/i.test(userPrompt)
+        ) {
+          if (message.guild && message.member) {
+            const limitMatch = userPrompt.match(/\b(?:limit|maks(?:imal)?|kapasitas|orang)\s*(\d{1,2})\b/i);
+            const userLimit = limitMatch ? parseInt(limitMatch[1], 10) : 0;
+            const isPrivate = /\b(private|privat|kunci|tertutup|locked)\b/i.test(userPrompt);
+
+            const nameMatch = userPrompt.match(/\b(?:nama(?:nya)?|judul(?:nya)?)\s+([^,.\n]+?)(?=\s+(?:limit|maks|kapasitas|private|privat|kunci|dong|ya|plis)\b|$)/i);
+            const name = nameMatch ? nameMatch[1].trim() : undefined;
+
+            try {
+              const { channel, moved } = await tempVoiceManager.createTempVoice(message.guild, message.member, {
+                name,
+                userLimit,
+                isPrivate
+              });
+
+              await message.reply({
+                content:
+                  `Siap! Temporary Voice Channel **<#${channel.id}>** sudah Maya buatkan! 🔊✨\n` +
+                  (moved
+                    ? `Kamu sudah langsung Maya pindahkan ke dalam room tersebut.`
+                    : `Silakan klik <#${channel.id}> untuk masuk ya!`) +
+                  (userLimit > 0 ? ` (Limit: ${userLimit} orang)` : "") +
+                  (isPrivate ? ` 🔒` : ""),
+                allowedMentions: { repliedUser: true }
+              }).catch(() => {});
+            } catch (err: any) {
+              await message.reply({
+                content: `Maaf, Maya gagal bikin Temporary Voice Channel: ${err.message || "Cek izin Manage Channels Maya ya!"}`,
+                allowedMentions: { repliedUser: true }
+              }).catch(() => {});
+            }
             return;
           }
         }

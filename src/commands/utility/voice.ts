@@ -7,6 +7,7 @@ import {
 } from "discord.js";
 import { Command } from "../../types";
 import { voiceChatManager, isAmubhyaInsult } from "../../services/voiceChatManager";
+import { tempVoiceManager } from "../../services/tempVoiceManager";
 
 const command: Command = {
   data: new SlashCommandBuilder()
@@ -41,6 +42,66 @@ const command: Command = {
           opt
             .setName("teks")
             .setDescription("Kalimat yang ingin diucapkan oleh Maya")
+            .setRequired(true)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("temp")
+        .setDescription("Buat Temporary Voice Channel baru (otomatis terhapus saat kosong)")
+        .addStringOption((opt) =>
+          opt
+            .setName("nama")
+            .setDescription("Nama room voice sementara (opsional)")
+            .setRequired(false)
+        )
+        .addIntegerOption((opt) =>
+          opt
+            .setName("limit")
+            .setDescription("Batas jumlah member (0 = tanpa batas, maks 99)")
+            .setMinValue(0)
+            .setMaxValue(99)
+            .setRequired(false)
+        )
+        .addBooleanOption((opt) =>
+          opt
+            .setName("private")
+            .setDescription("Jadikan room private/terkunci dari @everyone")
+            .setRequired(false)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("rename")
+        .setDescription("Ubah nama Temporary Voice Channel milikmu")
+        .addStringOption((opt) =>
+          opt
+            .setName("nama")
+            .setDescription("Nama baru untuk room voice sementara")
+            .setRequired(true)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("limit")
+        .setDescription("Atur batas maksimal member di Temporary Voice Channel milikmu")
+        .addIntegerOption((opt) =>
+          opt
+            .setName("jumlah")
+            .setDescription("Batas maksimal member (0 = tanpa batas, maks 99)")
+            .setMinValue(0)
+            .setMaxValue(99)
+            .setRequired(true)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("lock")
+        .setDescription("Kunci atau buka akses Temporary Voice Channel milikmu")
+        .addBooleanOption((opt) =>
+          opt
+            .setName("kunci")
+            .setDescription("True untuk mengunci room, False untuk membuka kembali")
             .setRequired(true)
         )
     ),
@@ -173,6 +234,93 @@ const command: Command = {
       } else {
         await interaction.editReply({
           content: `Maya sedang mengucapkan: *"${text}"* di Voice Channel!`
+        });
+      }
+      return;
+    }
+
+    if (subcommand === "temp") {
+      const name = interaction.options.getString("nama") || undefined;
+      const userLimit = interaction.options.getInteger("limit") ?? 0;
+      const isPrivate = interaction.options.getBoolean("private") ?? false;
+
+      await interaction.deferReply();
+      try {
+        const { channel, moved } = await tempVoiceManager.createTempVoice(guild, member, {
+          name,
+          userLimit,
+          isPrivate
+        });
+
+        const embed = new EmbedBuilder()
+          .setTitle("🔊 Temporary Voice Channel Dibuat")
+          .setColor("#10B981")
+          .setDescription(
+            `Room sementara **<#${channel.id}>** sudah siap!\n` +
+            (moved
+              ? `Kamu sudah otomatis dipindahkan ke dalam room tersebut.`
+              : `Silakan klik <#${channel.id}> untuk langsung masuk.`) +
+            `\n\n• **Limit:** ${userLimit === 0 ? "Tanpa Batas" : `${userLimit} orang`}` +
+            `\n• **Privasi:** ${isPrivate ? "Terkunci (Private)" : "Terbuka"}` +
+            `\n• **Auto-Cleanup:** Terhapus otomatis jika room kosong.`
+          )
+          .setFooter({ text: `Pemilik Room: ${member.displayName}` })
+          .setTimestamp();
+
+        await interaction.editReply({ embeds: [embed] });
+      } catch (err: any) {
+        await interaction.editReply({
+          content: `❌ Gagal membuat Temporary Voice Channel: ${err.message || "Terjadi kesalahan."}`
+        });
+      }
+      return;
+    }
+
+    if (subcommand === "rename") {
+      const newName = interaction.options.getString("nama", true);
+      try {
+        const channel = await tempVoiceManager.renameTempVoice(guild, member, newName);
+        await interaction.reply({
+          content: `✅ Nama Temporary Voice Channel berhasil diubah menjadi **${channel.name}** (<#${channel.id}>).`
+        });
+      } catch (err: any) {
+        await interaction.reply({
+          content: `❌ ${err.message || "Gagal mengubah nama channel."}`,
+          flags: MessageFlags.Ephemeral
+        });
+      }
+      return;
+    }
+
+    if (subcommand === "limit") {
+      const jumlah = interaction.options.getInteger("jumlah", true);
+      try {
+        const channel = await tempVoiceManager.setLimitTempVoice(guild, member, jumlah);
+        await interaction.reply({
+          content: `✅ Batas member untuk **<#${channel.id}>** diatur menjadi **${jumlah === 0 ? "Tanpa Batas" : `${jumlah} orang`}**.`
+        });
+      } catch (err: any) {
+        await interaction.reply({
+          content: `❌ ${err.message || "Gagal mengatur limit channel."}`,
+          flags: MessageFlags.Ephemeral
+        });
+      }
+      return;
+    }
+
+    if (subcommand === "lock") {
+      const locked = interaction.options.getBoolean("kunci", true);
+      try {
+        const channel = await tempVoiceManager.lockTempVoice(guild, member, locked);
+        await interaction.reply({
+          content: locked
+            ? `🔒 Temporary Voice Channel **<#${channel.id}>** sekarang **dikunci** dari @everyone.`
+            : `🔓 Temporary Voice Channel **<#${channel.id}>** sekarang **dibuka kembali** untuk @everyone.`
+        });
+      } catch (err: any) {
+        await interaction.reply({
+          content: `❌ ${err.message || "Gagal mengubah status kunci channel."}`,
+          flags: MessageFlags.Ephemeral
         });
       }
       return;

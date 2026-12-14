@@ -7,6 +7,8 @@ import prism from "prism-media";
 import { transcribeAudio } from "./sttClient";
 import { askNvidia } from "./aiClient";
 import { voiceChatManager, isAmubhyaInsult } from "./voiceChatManager";
+import { geminiLiveVoiceManager, LiveToolCall } from "./geminiLiveVoice";
+import { tempVoiceManager } from "./tempVoiceManager";
 import { todManager } from "./todManager";
 import { werewolfManager } from "./werewolfManager";
 import { dndManager } from "./dndManager";
@@ -42,6 +44,8 @@ function pcmToWav(pcmBuffer: Buffer, sampleRate = 48000, numChannels = 2, bitDep
 export class VoiceReceiverManager {
   private static instance: VoiceReceiverManager;
   private activeStreams = new Set<string>(); // key: `${guildId}-${userId}`
+  private activeConversationUntil = new Map<string, number>(); // guildId -> timestamp
+  private readonly CONVERSATION_WINDOW_MS = 45_000;
 
   private constructor() {}
 
@@ -50,6 +54,132 @@ export class VoiceReceiverManager {
       VoiceReceiverManager.instance = new VoiceReceiverManager();
     }
     return VoiceReceiverManager.instance;
+  }
+
+  private isConversationActive(guildId: string): boolean {
+    const until = this.activeConversationUntil.get(guildId) || 0;
+    return Date.now() < until;
+  }
+
+  private extendConversationWindow(guildId: string) {
+    this.activeConversationUntil.set(guildId, Date.now() + this.CONVERSATION_WINDOW_MS);
+  }
+
+  private isAmubhyaUser(user: User): boolean {
+    return (
+      user.id === "939847522971709450" ||
+      /(amubhya|amubhy|amubh|amub|ambu|\babu\b|mubhya)/i.test(user.username)
+    );
+  }
+
+  private async handleLiveToolCall(guildId: string, user: User, call: LiveToolCall): Promise<Record<string, any>> {
+    logger.info(`[GeminiLive] Tool call diterima: ${call.name}`, call.args);
+
+    if (call.name === "leave_voice") {
+      this.activeConversationUntil.delete(guildId);
+      setTimeout(() => {
+        voiceChatManager.leave(guildId, true).catch(() => {});
+      }, 150);
+      return { ok: true, message: "Maya akan pamit dan keluar dari voice channel." };
+    }
+
+    if (call.name === "create_temp_voice") {
+      const session = voiceChatManager.getSession(guildId);
+      const guild = session?.channel?.guild;
+      if (!guild) {
+        return { ok: false, error: "Guild tidak ditemukan." };
+      }
+      const member = guild.members.cache.get(user.id) || await guild.members.fetch(user.id).catch(() => null);
+      if (!member) {
+        return { ok: false, error: "Member tidak ditemukan." };
+      }
+
+      const { channel, moved } = await tempVoiceManager.createTempVoice(guild, member, {
+        name: typeof call.args?.name === "string" ? call.args.name : undefined,
+        userLimit: typeof call.args?.userLimit === "number" ? call.args.userLimit : 0,
+        isPrivate: Boolean(call.args?.isPrivate)
+      });
+
+      return {
+        ok: true,
+        channelName: channel.name,
+        moved,
+        message: `Temporary voice channel "${channel.name}" berhasil dibuat${moved ? " dan user sudah dipindahkan ke sana" : ""}.`
+      };
+    }
+
+    if (call.name === "start_game") {
+      const game = String(call.args?.game || "").toLowerCase();
+      if (game === "tod") {
+        await todManager.startSessionFromVoice(guildId, user);
+        return { ok: true, message: "Game Truth or Dare dimulai." };
+      }
+      if (game === "werewolf") {
+        await werewolfManager.startLobbyFromVoice(guildId, user);
+        return { ok: true, message: "Lobby Werewolf dibuka." };
+      }
+      if (game === "dnd") {
+        await dndManager.startFromVoice(guildId, user);
+        return { ok: true, message: "Petualangan D&D dimulai." };
+      }
+      return { ok: false, error: `Game tidak dikenal: ${game}` };
+    }
+
+    if (call.name === "roll_dice") {
+      const diceType = String(call.args?.dice || "d20");
+      const res = dndManager.rollDice(diceType);
+      return { ok: true, dice: diceType, roll: res.roll };
+    }
+
+    return { ok: false, error: `Unknown tool: ${call.name}` };
+  }
+
+  private async tryGeminiLiveTurn(
+    guildId: string,
+    user: User,
+    totalPcm: Buffer,
+    knownText?: string
+  ): Promise<boolean> {
+    if (!geminiLiveVoiceManager.isAvailable()) return false;
+
+    const username = user.displayName || user.username;
+    const isAmubhya = this.isAmubhyaUser(user);
+    const liveSession = geminiLiveVoiceManager.getSession(guildId);
+
+    let audioStarted = false;
+    let fallbackTriggered = false;
+
+    const triggerFallback = async () => {
+      if (fallbackTriggered || audioStarted) return;
+      fallbackTriggered = true;
+      if (knownText) {
+        await voiceChatManager.askVoice(guildId, user, knownText);
+      } else {
+        const wavBuffer = pcmToWav(totalPcm);
+        const transcription = await transcribeAudio(wavBuffer);
+        if (transcription) {
+          await this.handleVoiceCommand(guildId, user, transcription, totalPcm, true);
+        }
+      }
+    };
+
+    const sent = await liveSession.sendAudioTurn(username, isAmubhya, totalPcm, {
+      onAudioStreamStart: (pcmStream) => {
+        audioStarted = true;
+        this.extendConversationWindow(guildId);
+        voiceChatManager.playRawPcmStream(guildId, pcmStream).catch(() => {});
+      },
+      onToolCall: (call) => this.handleLiveToolCall(guildId, user, call),
+      onTurnComplete: () => {
+        this.extendConversationWindow(guildId);
+      },
+      onError: (err) => {
+        logger.warn(`[GeminiLive] Fallback ke pipeline STT/TTS karena error: ${err.message}`);
+        triggerFallback().catch(() => {});
+      }
+    });
+
+    return sent;
   }
 
   /**
@@ -112,6 +242,14 @@ export class VoiceReceiverManager {
           // Ignore micro noise clicks (less than 0.3s = 57,600 bytes at 48kHz stereo 16-bit)
           if (totalPcm.length < 57600) return;
 
+          // Active Conversation Window: stream directly to Gemini Live without STT delay
+          if (this.isConversationActive(guildId) && geminiLiveVoiceManager.isAvailable()) {
+            const username = user.displayName || user.username;
+            logger.info(`VoiceReceiverManager: [GeminiLive Active Window] Mengirim audio langsung dari ${username}...`);
+            const liveSent = await this.tryGeminiLiveTurn(guildId, user, totalPcm);
+            if (liveSent) return;
+          }
+
           const wavBuffer = pcmToWav(totalPcm);
           const transcription = await transcribeAudio(wavBuffer);
 
@@ -120,7 +258,7 @@ export class VoiceReceiverManager {
           const username = user.displayName || user.username;
           logger.info(`VoiceReceiverManager: [Transkripsi Suara] ${username} berbicara: "${transcription}"`);
 
-          this.handleVoiceCommand(guildId, user, transcription);
+          this.handleVoiceCommand(guildId, user, transcription, totalPcm);
         });
 
         decoder.on("error", (err) => {
@@ -142,10 +280,10 @@ export class VoiceReceiverManager {
   /**
    * Handle transcribed voice command with flexible "Maya" detection (start, middle, or end)
    */
-  private async handleVoiceCommand(guildId: string, user: User, text: string) {
+  private async handleVoiceCommand(guildId: string, user: User, text: string, totalPcm?: Buffer, skipLive = false) {
     // 1. Detect if Maya is mentioned anywhere in the spoken sentence
     const mayaPattern = /\b(maya|may\s+may|maymay|\bmay\b)\b/i;
-    if (!mayaPattern.test(text)) return;
+    if (!mayaPattern.test(text) && !this.isConversationActive(guildId)) return;
 
     // 2. Clean the command by removing wake words and filler words
     let commandText = text
@@ -163,6 +301,11 @@ export class VoiceReceiverManager {
 
     // If user only called Maya without a specific command/question (Dynamic Greeting by AI)
     if (!commandText || commandText.length < 2) {
+      this.extendConversationWindow(guildId);
+      if (!skipLive && totalPcm && geminiLiveVoiceManager.isAvailable()) {
+        const liveSent = await this.tryGeminiLiveTurn(guildId, user, totalPcm, text);
+        if (liveSent) return;
+      }
       if (isAmubhya) {
         logger.info(`VoiceReceiverManager: Panggilan suara dari Amubhya. Menghasilkan respon manis dinamis...`);
         try {
@@ -232,6 +375,38 @@ DILARANG KERAS markdown, tanda petik, emotikon teks, atau kata ketawa (wkwk, hah
       logger.info(`VoiceReceiverManager: Voice Command Keluar Voice dari ${user.username}: "${commandText}"`);
       await voiceChatManager.leave(guildId, true);
       return;
+    }
+
+    // 0b. Create Temporary Voice Channel via Voice Command (fallback when not handled by Gemini Live tool)
+    if (
+      /(?:buat(?:in|kan)?|bikin(?:in|kan)?|create)\s+(?:temp(?:orary)?\s+)?(?:voice|vc|room\s+voice|channel\s+voice)(?:\s+sementara)?/i.test(commandText) ||
+      /(?:temp(?:orary)?\s+voice|voice\s+sementara|room\s+sementara)/i.test(commandText)
+    ) {
+      const session = voiceChatManager.getSession(guildId);
+      const guild = session?.channel?.guild;
+      if (guild) {
+        const member = guild.members.cache.get(user.id) || await guild.members.fetch(user.id).catch(() => null);
+        if (member) {
+          try {
+            const limitMatch = commandText.match(/\b(?:limit|maks(?:imal)?|kapasitas)\s*(\d{1,2})\b/i);
+            const userLimit = limitMatch ? parseInt(limitMatch[1], 10) : 0;
+            const isPrivate = /\b(private|privat|kunci|tertutup)\b/i.test(commandText);
+            const nameMatch = commandText.match(/\b(?:nama(?:nya)?|judul(?:nya)?)\s+([^,.\n]+?)(?=\s+(?:limit|maks|kapasitas|private|privat|kunci|dong|ya)\b|$)/i);
+            const name = nameMatch ? nameMatch[1].trim() : undefined;
+
+            const { channel } = await tempVoiceManager.createTempVoice(guild, member, {
+              name,
+              userLimit,
+              isPrivate
+            });
+            voiceChatManager.speak(guildId, `Siap! Room voice sementara ${channel.name} sudah Maya buatkan dan kamu langsung Maya pindahkan ke sana!`);
+            return;
+          } catch (err: any) {
+            voiceChatManager.speak(guildId, "Maaf, Maya gagal membuat temporary voice channel. Pastikan izin Maya sudah lengkap ya!");
+            return;
+          }
+        }
+      }
     }
 
 
@@ -349,7 +524,13 @@ DILARANG KERAS markdown, tanda petik, emotikon teks, atau kata ketawa (wkwk, hah
       }
     }
 
-    // Process general question/chat via AI and speak answer
+    // Process general question/chat via Gemini Live first, fallback to STT/TTS askVoice
+    this.extendConversationWindow(guildId);
+    if (!skipLive && totalPcm && geminiLiveVoiceManager.isAvailable()) {
+      const liveSent = await this.tryGeminiLiveTurn(guildId, user, totalPcm, text);
+      if (liveSent) return;
+    }
+
     await voiceChatManager.askVoice(guildId, user, text);
   }
 }
