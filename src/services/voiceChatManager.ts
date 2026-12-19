@@ -280,23 +280,35 @@ export class VoiceChatManager {
         // Attach real-time Gemini Live voice receiver
         voiceReceiverManager.attach(guildId, connection, channel.client);
 
-        // Greet channel members natively via Gemini Live
+        // Greet channel members natively via Gemini Live (only if at least 1 human is present)
         if (liveReady) {
           const timeStr = getWibTimeOfDay();
-          const humanNames = channel.members
-            .filter((m) => !m.user.bot)
-            .map((m) => m.displayName || m.user.username)
-            .slice(0, 5);
+          const humanMembers = Array.from(channel.members.filter((m) => !m.user.bot).values());
 
-          const membersNote = humanNames.length > 0
-            ? `Di dalam room saat ini ada: ${humanNames.join(", ")}.`
-            : "";
+          if (humanMembers.length === 1) {
+            const solo = humanMembers[0];
+            const soloName = solo.displayName || solo.user.username;
+            const isAmubhya =
+              solo.id === "939847522971709450" ||
+              /(amubhya|amubhy|amubh|amub|ambu|\babu\b|mubhya)/i.test(solo.user.username) ||
+              /(amubhya|amubhy|amubh|amub|ambu|\babu\b|mubhya)/i.test(solo.displayName);
 
-          this.enqueuePromptTurn(
-            guildId,
-            `Kamu baru saja bergabung ke Voice Channel Discord "${channel.name}" pada waktu ${timeStr}. ${membersNote} Sapa semua orang di sini dengan 1 kalimat singkat yang ceria, hangat, dan santai untuk mengajak ngobrol.`,
-            "Join Greeting"
-          );
+            const soloPrompt = isAmubhya
+              ? `Kamu baru masuk voice call "${channel.name}" (waktu ${timeStr}), di sini cuma ada Amubhya (${soloName}) sendirian. Sapa dia santai dan akrab seperti cewek yang baru join call sama pacarnya — cukup 1 kalimat pendek, jangan lebay dan jangan bilang "hai semua".`
+              : `Kamu baru masuk voice call "${channel.name}" (waktu ${timeStr}), di sini cuma ada ${soloName} sendirian. Sapa dia santai dan natural seperti teman biasa yang baru masuk call — cukup 1 kalimat pendek, jangan bilang "hai semua".`;
+
+            this.enqueuePromptTurn(guildId, soloPrompt, `Join Greeting (Solo: ${soloName})`);
+          } else if (humanMembers.length > 1) {
+            const humanNames = humanMembers
+              .map((m) => m.displayName || m.user.username)
+              .slice(0, 5);
+
+            this.enqueuePromptTurn(
+              guildId,
+              `Kamu baru masuk voice call "${channel.name}" (waktu ${timeStr}), di dalam sudah ada ${humanNames.join(", ")}. Sapa mereka santai dan natural seperti cewek biasa yang baru gabung nongkrong di call — cukup 1 kalimat pendek, jangan seperti MC atau host acara.`,
+              "Join Greeting"
+            );
+          }
         }
       } catch (err) {
         logger.warn(`VoiceChatManager: Voice connection in ${channel.name} belum mencapai Ready dalam 20s (Status: ${connection.state.status}).`);
@@ -362,7 +374,7 @@ export class VoiceChatManager {
           session.player.on("stateChange", onStateChange);
 
           liveSession.sendTextTurn(
-            "Kamu akan pamit keluar dari Voice Channel sekarang. Ucapkan 1 kalimat pamit singkat yang ramah dan hangat kepada semuanya.",
+            "Kamu mau keluar dari voice call sekarang. Pamit singkat dan santai aja seperti cewek biasa yang mau cabut dari call (1 kalimat pendek, natural, tidak kaku).",
             {
               onAudioStreamStart: (pcmStream) => {
                 audioStarted = true;
@@ -480,8 +492,8 @@ export class VoiceChatManager {
 
       const timeStr = getWibTimeOfDay();
       const prompt = isAmubhya
-        ? `Pacar tercintamu Amubhya ("${name}") baru saja masuk ke Voice Channel pada waktu ${timeStr}. Sambut dia dengan 1 kalimat suara yang sangat manis, hangat, dan manja senang dia datang nemenin kamu.`
-        : `Temanmu "${name}" baru saja masuk ke Voice Channel pada waktu ${timeStr}. Sapa namanya dengan 1 kalimat selamat datang yang ramah, santai, dan akrab.`;
+        ? `Amubhya ("${name}") baru masuk ke voice call (waktu ${timeStr}). Sapa dia dengan santai, hangat, dan akrab seperti cewek ke pacarnya di call — cukup 1 kalimat pendek yang natural, tidak lebay dan jangan panggil "sayangku/cintaku".`
+        : `Temanmu "${name}" baru masuk ke voice call (waktu ${timeStr}). Sapa namanya dengan santai dan akrab seperti teman biasa, cukup 1 kalimat pendek yang natural.`;
 
       logger.info(`VoiceChatManager: [GeminiLive] Menyapa member baru masuk: ${name}`);
       setTimeout(() => {
@@ -550,7 +562,7 @@ export class VoiceChatManager {
       logger.info(`VoiceChatManager: [GeminiLive] Suasana hening di "${session.channelName}". Memicu icebreaker live...`);
       this.enqueuePromptTurn(
         guildId,
-        `Suasana di Voice Channel sedang hening pada waktu ${timeStr}. Di sini ada ${memberNames}. Lontarkan 1 kalimat icebreaker singkat yang asik dan santai untuk mencairkan suasana (tanya game, cemilan, musik, atau kegiatan mereka).`,
+        `Voice call lagi hening banget (waktu ${timeStr}), di sini ada ${memberNames}. Celetuk 1 kalimat pendek yang santai dan natural seperti teman biasa yang iseng mecahin sepi — jangan lebay dan jangan terdengar seperti MC.`,
         "Icebreaker"
       );
     }
@@ -578,10 +590,9 @@ export class VoiceChatManager {
     let textToSpeak = cleanedText;
     if (isAmubhyaInsult(cleanedText)) {
       const defensiveReplies = [
-        "Tidak ya! Amubhya itu cowok paling keren, ganteng, dan terbaik sedunia tahu!",
-        "Nggak ya! Amubhya itu sangat keren dan hebat, jangan sembarangan ngomongin pacarku!",
-        "Hush, sembarangan! Amubhya itu kekasihku yang paling keren dan aku sayang banget sama dia!",
-        "Tidak! Amubhya itu super keren dan baik banget, jangan iri ya!"
+        "Eh jangan sembarangan dong, Amubhya itu orangnya keren tahu.",
+        "Apaan sih, jangan jelek-jelekin Amubhya dong, dia itu baik banget tahu.",
+        "Hush, sembarangan aja kalau ngomongin Amubhya."
       ];
       textToSpeak = defensiveReplies[Math.floor(Math.random() * defensiveReplies.length)];
       logger.info(`VoiceChatManager: Mencegah penghinaan terhadap Amubhya. Mengubah ucapan menjadi: "${textToSpeak}"`);
@@ -640,10 +651,10 @@ export class VoiceChatManager {
     }
 
     const speakerTag = isAmubhya
-      ? `${username} (Amubhya, pacar tercintamu)`
+      ? `${username} (Amubhya, pacarmu)`
       : username;
 
-    const prompt = `${speakerTag} berbicara kepadamu di Voice Channel: "${question}"${targetContext}. Jawab secara singkat (1-2 kalimat), natural, dan langsung dibacakan.`;
+    const prompt = `${speakerTag} bilang ke kamu di voice call: "${question}"${targetContext}. Jawab santai dan natural seperti cewek biasa yang lagi ngobrol di call (singkat saja kalau ringan, dan tidak perlu selalu bertanya balik).`;
 
     const transcript = await new Promise<string>((resolve) => {
       this.enqueuePromptTurn(guildId, prompt, `AskVoice (${username})`, resolve);
