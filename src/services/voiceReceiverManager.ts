@@ -240,7 +240,7 @@ export class VoiceReceiverManager {
         const opusStream = receiver.subscribe(userId, {
           end: {
             behavior: EndBehaviorType.AfterSilence,
-            duration: 1100
+            duration: 850
           }
         });
 

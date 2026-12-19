@@ -248,6 +248,7 @@ export class GuildLiveSession {
   private inputTranscriptBuffer = "";
   private turnTimeout: NodeJS.Timeout | null = null;
   private shouldReconnectSoon = false;
+  private lastActivityAt = 0;
 
   constructor(guildId: string) {
     this.guildId = guildId;
@@ -266,13 +267,19 @@ export class GuildLiveSession {
   }
 
   public async ensureConnected(): Promise<boolean> {
+    // Proactively refresh idle WebSocket before Google's 120s inactivity timeout
+    if (this.isConnected() && this.lastActivityAt > 0 && (Date.now() - this.lastActivityAt) > 95_000) {
+      logger.info(`[GeminiLive] Sesi idle > 95 detik untuk guild ${this.guildId}, melakukan reconnect bersih...`);
+      this.shouldReconnectSoon = true;
+    }
+
     if (this.isConnected() && !this.shouldReconnectSoon) {
       return true;
     }
 
     if (this.shouldReconnectSoon && this.ws) {
       this.shouldReconnectSoon = false;
-      try { this.ws.close(); } catch (_) {}
+      try { this.ws.close(1000); } catch (_) {}
       this.ws = null;
       this.isReady = false;
     }
@@ -349,6 +356,11 @@ export class GuildLiveSession {
             systemInstruction: {
               parts: [{ text: LIVE_SYSTEM_INSTRUCTION }]
             },
+            realtimeInputConfig: {
+              automaticActivityDetection: {
+                disabled: true
+              }
+            },
             inputAudioTranscription: {},
             outputAudioTranscription: {},
             tools: LIVE_TOOLS
@@ -365,6 +377,7 @@ export class GuildLiveSession {
           if (msg.setupComplete !== undefined) {
             clearTimeout(setupTimeout);
             this.isReady = true;
+            this.lastActivityAt = Date.now();
             logger.info(`[GeminiLive] Terhubung & siap (guild: ${this.guildId}, model: ${model}, voice: ${LIVE_VOICE_NAME})`);
             finish(true);
             return;
@@ -487,6 +500,7 @@ export class GuildLiveSession {
     }
 
     if (serverContent.turnComplete) {
+      this.lastActivityAt = Date.now();
       const fullOutput = this.outputTranscriptBuffer.trim();
       const fullInput = this.inputTranscriptBuffer.trim();
       if (fullInput) {
@@ -600,7 +614,8 @@ export class GuildLiveSession {
     const currentCb = this.activeCallbacks;
     this.turnTimeout = setTimeout(() => {
       if (this.activeCallbacks === currentCb) {
-        logger.warn(`[GeminiLive] Turn timeout untuk guild ${this.guildId}`);
+        logger.warn(`[GeminiLive] Turn timeout untuk guild ${this.guildId} — menandai sesi untuk reconnect otomatis`);
+        this.shouldReconnectSoon = true;
         this.failActiveTurn(new Error("Gemini Live turn timeout"));
       }
     }, timeoutMs);
@@ -629,6 +644,7 @@ export class GuildLiveSession {
     }
 
     this.armTurnCallbacks(callbacks, 20_000);
+    this.lastActivityAt = Date.now();
 
     try {
       this.ws.send(JSON.stringify({
@@ -652,11 +668,12 @@ export class GuildLiveSession {
 
   /**
    * Begin real-time streaming of a user's spoken 48kHz Stereo PCM audio directly to Gemini Live
+   * Uses explicit activityStart / activityEnd (never interleaves clientContent with realtimeInput)
    */
   public async beginAudioStream(
-    speakerName: string,
-    isAmubhya: boolean,
-    humanCount: number,
+    _speakerName: string,
+    _isAmubhya: boolean,
+    _humanCount: number,
     callbacks: LiveTurnCallbacks
   ): Promise<LiveAudioStreamHandle | null> {
     const connected = await this.ensureConnected();
@@ -665,25 +682,16 @@ export class GuildLiveSession {
     }
 
     this.armTurnCallbacks(callbacks, 25_000);
+    this.lastActivityAt = Date.now();
 
     try {
-      const speakerHint = isAmubhya
-        ? `[Info Pembicara di Voice (${humanCount} orang): ${speakerName} — dia adalah Amubhya, pacar tercintamu]`
-        : `[Info Pembicara di Voice (${humanCount} orang): ${speakerName} — teman di voice channel]`;
-
       this.ws.send(JSON.stringify({
-        clientContent: {
-          turns: [
-            {
-              role: "user",
-              parts: [{ text: speakerHint }]
-            }
-          ],
-          turnComplete: false
+        realtimeInput: {
+          activityStart: {}
         }
       }));
     } catch (err: any) {
-      logger.error(`[GeminiLive] Gagal mengirim metadata pembicara:`, err);
+      logger.error(`[GeminiLive] Gagal mengirim activityStart:`, err);
       this.failActiveTurn(err);
       return null;
     }
@@ -694,6 +702,7 @@ export class GuildLiveSession {
     return {
       sendPcm48kStereo: (chunk: Buffer) => {
         if (ended || !wsRef || wsRef.readyState !== WebSocket.OPEN) return;
+        this.lastActivityAt = Date.now();
         this.refreshTurnTimeout(20_000);
         const pcm16kMono = downsample48kStereoTo16kMono(chunk);
         if (pcm16kMono.length === 0) return;
@@ -717,12 +726,13 @@ export class GuildLiveSession {
       endStream: () => {
         if (ended) return;
         ended = true;
+        this.lastActivityAt = Date.now();
         this.refreshTurnTimeout(15_000);
         if (wsRef && wsRef.readyState === WebSocket.OPEN) {
           try {
             wsRef.send(JSON.stringify({
               realtimeInput: {
-                audioStreamEnd: true
+                activityEnd: {}
               }
             }));
           } catch (_) {}
