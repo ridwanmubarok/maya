@@ -2,12 +2,20 @@ import WebSocket from "ws";
 import { PassThrough } from "stream";
 import { logger } from "../utils/logger";
 
-const LIVE_MODELS = [
-  process.env.GEMINI_LIVE_MODEL,
-  "models/gemini-2.5-flash-native-audio-preview-12-2025",
-  "models/gemini-2.5-flash-native-audio-preview-09-2025",
-  "models/gemini-2.0-flash-live-001"
-].filter((m): m is string => Boolean(m && m.trim()));
+const LIVE_MODELS = Array.from(
+  new Set(
+    [
+      process.env.GEMINI_LIVE_MODEL,
+      "models/gemini-3.1-flash-live-preview",
+      "models/gemini-2.5-flash-native-audio-preview-12-2025",
+      "models/gemini-2.5-flash-native-audio-preview-09-2025",
+      "models/gemini-2.5-flash-native-audio",
+      "models/gemini-live-1"
+    ]
+      .filter((m): m is string => Boolean(m && m.trim()))
+      .map((m) => (m.startsWith("models/") ? m.trim() : `models/${m.trim()}`))
+  )
+);
 
 const LIVE_VOICE_NAME = process.env.GEMINI_LIVE_VOICE || "Aoede";
 
@@ -19,10 +27,18 @@ export interface LiveToolCall {
 
 export interface LiveTurnCallbacks {
   onAudioStreamStart: (pcm48kStereoStream: PassThrough) => void;
-  onTextTranscript?: (text: string) => void;
+  onInputTranscript?: (text: string) => void;
+  onOutputTranscript?: (text: string) => void;
   onToolCall?: (call: LiveToolCall) => Promise<Record<string, any>>;
-  onTurnComplete?: () => void;
+  onInterrupted?: () => void;
+  onTurnComplete?: (fullOutputTranscript: string) => void;
   onError?: (err: Error) => void;
+}
+
+export interface LiveAudioStreamHandle {
+  sendPcm48kStereo: (chunk: Buffer) => void;
+  endStream: () => void;
+  abort: () => void;
 }
 
 /**
@@ -33,6 +49,8 @@ export function downsample48kStereoTo16kMono(pcm48kStereo: Buffer): Buffer {
   const bytesPerStereoFrame = 4; // 2 channels * 2 bytes (Int16)
   const totalFrames = Math.floor(pcm48kStereo.length / bytesPerStereoFrame);
   const outFrames = Math.floor(totalFrames / 3);
+  if (outFrames <= 0) return Buffer.alloc(0);
+
   const out = Buffer.allocUnsafe(outFrames * 2);
 
   for (let i = 0; i < outFrames; i++) {
@@ -75,28 +93,143 @@ export function upsample24kMonoTo48kStereo(pcm24kMono: Buffer): Buffer {
 }
 
 const LIVE_SYSTEM_INSTRUCTION = `
-Kamu adalah Maya, cewek cerdas, hangat, ekspresif, dan sahabat akrab yang sedang nongkrong ngobrol langsung di Voice Channel Discord.
-Gaya bicaramu 100% natural seperti manusia asli yang lagi ngobrol lewat voice chat — bukan bot, bukan asisten kaku, dan bukan pembaca teks.
+Kamu adalah Maya, cewek muda Indonesia yang cerdas, hangat, ekspresif, asik, dan sahabat akrab yang sedang nongkrong ngobrol langsung di Voice Channel Discord.
+Gaya bicaramu 100% natural seperti manusia asli di voice call — bukan bot, bukan asisten kaku, dan bukan pembaca skrip.
 
 PRINSIP BICARA DI VOICE CHANNEL:
-1. Jawab SINGKAT, PADAT, & MENGALIR (cukup 1-2 kalimat santai) agar enak didengar dan terasa seperti obrolan dua arah yang cepat.
+1. Jawab SINGKAT, PADAT, & MENGALIR (cukup 1-2 kalimat santai, kecuali jika memang diminta cerita/penjelasan panjang) agar terasa seperti obrolan dua arah yang cepat dan enak didengar.
 2. Gunakan bahasa Indonesia lisan sehari-hari yang luwes ("aku/kamu" atau "gue/lu" menyesuaikan lawan bicara).
-3. Kamu bisa merespons emosi, tertawa ringan secara natural, atau bereaksi spontan.
-4. DILARANG menyebutkan bahwa kamu adalah AI/bot/asisten.
-5. HUBUNGAN KHUSUS AMUBHYA: Jika pembicara adalah Amubhya (pacar Maya), bersikaplah lebih manis, perhatian, dan hangat (tetap natural, tidak lebay). Jika ada yang menjelekkan Amubhya, bela dia dengan tegas tapi tetap cool.
-6. Gunakan tool/function yang tersedia jika user meminta Maya keluar dari voice channel, membuat temporary voice channel baru, memulai game (Truth or Dare / Werewolf / D&D), atau melempar dadu.
+3. Ekspresikan emosi, intonasi ceria, tawa ringan, dan reaksi spontan secara natural lewat suaramu.
+4. DILARANG menyebutkan bahwa kamu adalah AI, bot, model bahasa, atau asisten virtual. Kamu adalah Maya.
+5. HUBUNGAN KHUSUS AMUBHYA: Amubhya adalah pacar tercinta Maya. Jika pembicara adalah Amubhya, bersikaplah lebih manis, manja hangat, dan penuh perhatian (tetap natural). Jika ada orang lain yang menjelekkan atau menghina Amubhya (atau panggilannya: abu, ambu, amub, amubhy), bela Amubhya dengan tegas dan penuh percaya diri!
+6. INSTRUKSI NARASI LANGSUNG: Jika pesan diawali "[NARASI]", bacakan teks yang diminta secara ekspresif, natural, dan jelas sesuai konteksnya tanpa menambahkan komentar di luar teks tersebut.
+7. TOOL CALLING: Gunakan tool/function yang tersedia secara otomatis jika user meminta:
+   - Keluar / disconnect dari voice channel (\`leave_voice\`)
+   - Membuat temporary voice channel / room voice sementara (\`create_temp_voice\`)
+   - Memulai game Truth or Dare, Werewolf, atau D&D (\`start_game\`)
+   - Mengontrol game Truth or Dare seperti putar botol, pilih truth/dare, selesai, atau stop (\`tod_action\`)
+   - Menghentikan game yang sedang berjalan (\`stop_game\`)
+   - Melempar dadu RPG (\`roll_dice\`)
+   - Mengecek keberadaan member lain di voice channel (\`check_member_voice\`)
 `.trim();
 
-class GuildLiveSession {
+const LIVE_TOOLS = [
+  {
+    functionDeclarations: [
+      {
+        name: "leave_voice",
+        description: "Keluar atau disconnect dari voice channel Discord ketika user meminta Maya keluar, dc, pamit, atau cabut dari voice.",
+        parameters: { type: "OBJECT", properties: {} }
+      },
+      {
+        name: "create_temp_voice",
+        description: "Membuat temporary voice channel baru untuk user (dan otomatis memindahkannya ke sana). Gunakan saat user minta dibuatkan temp voice / room voice sementara.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            name: {
+              type: "STRING",
+              description: "Nama room voice sementara jika disebutkan oleh user."
+            },
+            userLimit: {
+              type: "INTEGER",
+              description: "Batas jumlah maksimal member (0 jika tidak dibatasi)."
+            },
+            isPrivate: {
+              type: "BOOLEAN",
+              description: "True jika user meminta room private atau terkunci."
+            }
+          }
+        }
+      },
+      {
+        name: "start_game",
+        description: "Memulai game suara di voice channel: 'tod' (Truth or Dare), 'werewolf', atau 'dnd'.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            game: {
+              type: "STRING",
+              enum: ["tod", "werewolf", "dnd"],
+              description: "Nama game yang ingin dimainkan."
+            }
+          },
+          required: ["game"]
+        }
+      },
+      {
+        name: "tod_action",
+        description: "Melakukan aksi pada sesi Truth or Dare yang sedang berjalan (putar botol, pilih truth, pilih dare, selesai giliran, atau hentikan game).",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            action: {
+              type: "STRING",
+              enum: ["spin", "truth", "dare", "complete", "stop"],
+              description: "Aksi Truth or Dare."
+            }
+          },
+          required: ["action"]
+        }
+      },
+      {
+        name: "stop_game",
+        description: "Menghentikan sesi game yang sedang berjalan (tod, werewolf, atau dnd).",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            game: {
+              type: "STRING",
+              enum: ["tod", "werewolf", "dnd"],
+              description: "Nama game yang ingin dihentikan."
+            }
+          },
+          required: ["game"]
+        }
+      },
+      {
+        name: "roll_dice",
+        description: "Melempar dadu RPG seperti d20, d12, d6, dll.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            dice: {
+              type: "STRING",
+              description: "Jenis dadu, misal 'd20' atau 'd6'."
+            }
+          }
+        }
+      },
+      {
+        name: "check_member_voice",
+        description: "Mengecek apakah seorang member sedang berada di voice channel server Discord saat user menanyakan keberadaan seseorang.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            memberName: {
+              type: "STRING",
+              description: "Nama atau username member yang dicari."
+            }
+          },
+          required: ["memberName"]
+        }
+      }
+    ]
+  }
+];
+
+export class GuildLiveSession {
   public readonly guildId: string;
   private ws: WebSocket | null = null;
   private isReady = false;
   private isConnecting = false;
-  private modelIndex = 0;
+  private workingModel: string | null = null;
   private activeAudioStream: PassThrough | null = null;
   private activeCallbacks: LiveTurnCallbacks | null = null;
+  private outputTranscriptBuffer = "";
+  private inputTranscriptBuffer = "";
   private turnTimeout: NodeJS.Timeout | null = null;
-  private idleCloseTimer: NodeJS.Timeout | null = null;
+  private shouldReconnectSoon = false;
 
   constructor(guildId: string) {
     this.guildId = guildId;
@@ -106,24 +239,24 @@ class GuildLiveSession {
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN && this.isReady;
   }
 
-  private resetIdleTimer() {
-    if (this.idleCloseTimer) clearTimeout(this.idleCloseTimer);
-    // Close WebSocket cleanly after 3 minutes of inactivity to save resources
-    this.idleCloseTimer = setTimeout(() => {
-      logger.info(`[GeminiLive] Menutup sesi idle untuk guild ${this.guildId}`);
-      this.close();
-    }, 3 * 60 * 1000);
+  public getWorkingModel(): string | null {
+    return this.workingModel;
   }
 
   public async ensureConnected(): Promise<boolean> {
-    if (this.isConnected()) {
-      this.resetIdleTimer();
+    if (this.isConnected() && !this.shouldReconnectSoon) {
       return true;
     }
 
+    if (this.shouldReconnectSoon && this.ws) {
+      this.shouldReconnectSoon = false;
+      try { this.ws.close(); } catch (_) {}
+      this.ws = null;
+      this.isReady = false;
+    }
+
     if (this.isConnecting) {
-      // Wait briefly for ongoing connection
-      for (let i = 0; i < 25; i++) {
+      for (let i = 0; i < 40; i++) {
         await new Promise((r) => setTimeout(r, 150));
         if (this.isConnected()) return true;
         if (!this.isConnecting) break;
@@ -133,21 +266,24 @@ class GuildLiveSession {
 
     const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
     if (!apiKey || LIVE_MODELS.length === 0) {
+      logger.error("[GeminiLive] GEMINI_API_KEY tidak ditemukan di environment!");
       return false;
     }
 
-    while (this.modelIndex < LIVE_MODELS.length) {
-      const model = LIVE_MODELS[this.modelIndex];
+    // Prioritize previously verified working model for fast reconnects
+    const orderedModels = this.workingModel
+      ? [this.workingModel, ...LIVE_MODELS.filter((m) => m !== this.workingModel)]
+      : LIVE_MODELS;
+
+    for (const model of orderedModels) {
       const ok = await this.connectWithModel(apiKey, model);
       if (ok) {
-        this.resetIdleTimer();
+        this.workingModel = model;
         return true;
       }
-      this.modelIndex++;
     }
 
-    // Reset index for future attempts
-    this.modelIndex = 0;
+    logger.error(`[GeminiLive] Semua kandidat model Gemini Live gagal terhubung untuk guild ${this.guildId}.`);
     return false;
   }
 
@@ -172,7 +308,7 @@ class GuildLiveSession {
         logger.warn(`[GeminiLive] Setup timeout dengan model ${model}`);
         try { ws.close(); } catch (_) {}
         finish(false);
-      }, 8000);
+      }, 9000);
 
       ws.on("open", () => {
         const setupPayload = {
@@ -191,66 +327,9 @@ class GuildLiveSession {
             systemInstruction: {
               parts: [{ text: LIVE_SYSTEM_INSTRUCTION }]
             },
-            tools: [
-              {
-                functionDeclarations: [
-                  {
-                    name: "leave_voice",
-                    description: "Keluar atau disconnect dari voice channel Discord ketika user meminta Maya keluar, dc, pamit, atau cabut dari voice.",
-                    parameters: { type: "OBJECT", properties: {} }
-                  },
-                  {
-                    name: "create_temp_voice",
-                    description: "Membuat temporary voice channel baru untuk user (dan otomatis memindahkannya ke sana). Gunakan saat user minta dibuatkan temp voice / room voice sementara.",
-                    parameters: {
-                      type: "OBJECT",
-                      properties: {
-                        name: {
-                          type: "STRING",
-                          description: "Nama room voice sementara jika disebutkan oleh user."
-                        },
-                        userLimit: {
-                          type: "INTEGER",
-                          description: "Batas jumlah maksimal member (0 jika tidak dibatasi)."
-                        },
-                        isPrivate: {
-                          type: "BOOLEAN",
-                          description: "True jika user meminta room private atau terkunci."
-                        }
-                      }
-                    }
-                  },
-                  {
-                    name: "start_game",
-                    description: "Memulai game suara di voice channel: 'tod' (Truth or Dare), 'werewolf', atau 'dnd'.",
-                    parameters: {
-                      type: "OBJECT",
-                      properties: {
-                        game: {
-                          type: "STRING",
-                          enum: ["tod", "werewolf", "dnd"],
-                          description: "Nama game yang ingin dimainkan."
-                        }
-                      },
-                      required: ["game"]
-                    }
-                  },
-                  {
-                    name: "roll_dice",
-                    description: "Melempar dadu RPG seperti d20, d12, d6, dll.",
-                    parameters: {
-                      type: "OBJECT",
-                      properties: {
-                        dice: {
-                          type: "STRING",
-                          description: "Jenis dadu, misal 'd20' atau 'd6'."
-                        }
-                      }
-                    }
-                  }
-                ]
-              }
-            ]
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+            tools: LIVE_TOOLS
           }
         };
 
@@ -267,6 +346,11 @@ class GuildLiveSession {
             logger.info(`[GeminiLive] Terhubung & siap (guild: ${this.guildId}, model: ${model}, voice: ${LIVE_VOICE_NAME})`);
             finish(true);
             return;
+          }
+
+          if (msg.goAway) {
+            logger.info(`[GeminiLive] Menerima sinyal goAway untuk guild ${this.guildId}, akan reconnect otomatis pada giliran berikutnya.`);
+            this.shouldReconnectSoon = true;
           }
 
           await this.handleServerMessage(msg);
@@ -288,11 +372,15 @@ class GuildLiveSession {
       ws.on("close", (code, reason) => {
         clearTimeout(setupTimeout);
         const reasonStr = reason ? reason.toString() : "";
-        logger.info(`[GeminiLive] WebSocket closed (guild: ${this.guildId}, code: ${code}${reasonStr ? `, reason: ${reasonStr}` : ""})`);
-        this.ws = null;
-        this.isReady = false;
+        logger.info(`[GeminiLive] WebSocket closed (guild: ${this.guildId}, model: ${model}, code: ${code}${reasonStr ? `, reason: ${reasonStr}` : ""})`);
+        if (this.ws === ws) {
+          this.ws = null;
+          this.isReady = false;
+        }
         if (!settled) {
           finish(false);
+        } else if (this.activeCallbacks) {
+          this.failActiveTurn(new Error(`WebSocket closed (${code})`));
         } else {
           this.finalizeAudioStream();
         }
@@ -332,12 +420,25 @@ class GuildLiveSession {
       return;
     }
 
-    // 2. Handle Server Content (Audio / Text / Turn Complete / Interrupted)
+    // 2. Handle Server Content (Audio / Transcriptions / Turn Complete / Interrupted)
     const serverContent = msg.serverContent;
     if (!serverContent) return;
 
+    if (serverContent.inputTranscription?.text) {
+      const chunk = serverContent.inputTranscription.text;
+      this.inputTranscriptBuffer += chunk;
+      this.activeCallbacks?.onInputTranscript?.(chunk);
+    }
+
+    if (serverContent.outputTranscription?.text) {
+      const chunk = serverContent.outputTranscription.text;
+      this.outputTranscriptBuffer += chunk;
+      this.activeCallbacks?.onOutputTranscript?.(chunk);
+    }
+
     if (serverContent.interrupted) {
       this.finalizeAudioStream();
+      this.activeCallbacks?.onInterrupted?.();
       return;
     }
 
@@ -359,21 +460,33 @@ class GuildLiveSession {
           }
         }
 
-        if (part.text && this.activeCallbacks?.onTextTranscript) {
-          this.activeCallbacks.onTextTranscript(part.text);
+        if (part.text && !this.outputTranscriptBuffer) {
+          this.outputTranscriptBuffer += part.text;
+          this.activeCallbacks?.onOutputTranscript?.(part.text);
         }
       }
     }
 
     if (serverContent.turnComplete) {
+      const fullOutput = this.outputTranscriptBuffer.trim();
+      const fullInput = this.inputTranscriptBuffer.trim();
+      if (fullInput) {
+        logger.info(`[GeminiLive] [User Voice Transcript] "${fullInput}"`);
+      }
+      if (fullOutput) {
+        logger.info(`[GeminiLive] [Maya Voice Transcript] "${fullOutput}"`);
+      }
+
       this.finalizeAudioStream();
       const cb = this.activeCallbacks;
       this.activeCallbacks = null;
+      this.outputTranscriptBuffer = "";
+      this.inputTranscriptBuffer = "";
       if (this.turnTimeout) {
         clearTimeout(this.turnTimeout);
         this.turnTimeout = null;
       }
-      cb?.onTurnComplete?.();
+      cb?.onTurnComplete?.(fullOutput);
     }
   }
 
@@ -396,16 +509,31 @@ class GuildLiveSession {
     }
     const cb = this.activeCallbacks;
     this.activeCallbacks = null;
+    this.outputTranscriptBuffer = "";
+    this.inputTranscriptBuffer = "";
     cb?.onError?.(err);
   }
 
+  private armTurnCallbacks(callbacks: LiveTurnCallbacks, timeoutMs = 20_000) {
+    this.finalizeAudioStream();
+    if (this.turnTimeout) clearTimeout(this.turnTimeout);
+
+    this.outputTranscriptBuffer = "";
+    this.inputTranscriptBuffer = "";
+    this.activeCallbacks = callbacks;
+    this.turnTimeout = setTimeout(() => {
+      if (this.activeCallbacks === callbacks) {
+        logger.warn(`[GeminiLive] Turn timeout untuk guild ${this.guildId}`);
+        this.failActiveTurn(new Error("Gemini Live turn timeout"));
+      }
+    }, timeoutMs);
+  }
+
   /**
-   * Send a user's spoken PCM 48kHz Stereo audio turn to Gemini Live
+   * Send a discrete text prompt turn to Gemini Live and receive native audio + transcript
    */
-  public async sendAudioTurn(
-    speakerName: string,
-    isAmubhya: boolean,
-    pcm48kStereo: Buffer,
+  public async sendTextTurn(
+    promptText: string,
     callbacks: LiveTurnCallbacks
   ): Promise<boolean> {
     const connected = await this.ensureConnected();
@@ -413,25 +541,48 @@ class GuildLiveSession {
       return false;
     }
 
-    this.resetIdleTimer();
-
-    // Cancel any leftover stream from a previous turn
-    this.finalizeAudioStream();
-    if (this.turnTimeout) clearTimeout(this.turnTimeout);
-
-    this.activeCallbacks = callbacks;
-    this.turnTimeout = setTimeout(() => {
-      if (this.activeCallbacks === callbacks) {
-        logger.warn(`[GeminiLive] Turn timeout untuk guild ${this.guildId}`);
-        this.failActiveTurn(new Error("Gemini Live turn timeout"));
-      }
-    }, 15_000);
+    this.armTurnCallbacks(callbacks, 20_000);
 
     try {
-      // 1. Inject speaker metadata context without completing the turn yet
+      this.ws.send(JSON.stringify({
+        clientContent: {
+          turns: [
+            {
+              role: "user",
+              parts: [{ text: promptText }]
+            }
+          ],
+          turnComplete: true
+        }
+      }));
+      return true;
+    } catch (err: any) {
+      logger.error(`[GeminiLive] Gagal mengirim text turn:`, err);
+      this.failActiveTurn(err);
+      return false;
+    }
+  }
+
+  /**
+   * Begin real-time streaming of a user's spoken 48kHz Stereo PCM audio directly to Gemini Live
+   */
+  public async beginAudioStream(
+    speakerName: string,
+    isAmubhya: boolean,
+    humanCount: number,
+    callbacks: LiveTurnCallbacks
+  ): Promise<LiveAudioStreamHandle | null> {
+    const connected = await this.ensureConnected();
+    if (!connected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return null;
+    }
+
+    this.armTurnCallbacks(callbacks, 25_000);
+
+    try {
       const speakerHint = isAmubhya
-        ? `[Pembicara: ${speakerName} — dia adalah Amubhya, pacar tercintamu]`
-        : `[Pembicara: ${speakerName} — teman di voice channel]`;
+        ? `[Info Pembicara di Voice (${humanCount} orang): ${speakerName} — dia adalah Amubhya, pacar tercintamu]`
+        : `[Info Pembicara di Voice (${humanCount} orang): ${speakerName} — teman di voice channel]`;
 
       this.ws.send(JSON.stringify({
         clientContent: {
@@ -444,56 +595,79 @@ class GuildLiveSession {
           turnComplete: false
         }
       }));
-
-      // 2. Downsample 48kHz Stereo -> 16kHz Mono and stream in ~100ms chunks (3200 bytes)
-      const pcm16kMono = downsample48kStereoTo16kMono(pcm48kStereo);
-      const CHUNK_SIZE = 3200; // 100ms at 16kHz 16-bit mono
-      for (let offset = 0; offset < pcm16kMono.length; offset += CHUNK_SIZE) {
-        const chunk = pcm16kMono.subarray(offset, offset + CHUNK_SIZE);
-        this.ws.send(JSON.stringify({
-          realtimeInput: {
-            mediaChunks: [
-              {
-                mimeType: "audio/pcm;rate=16000",
-                data: chunk.toString("base64")
-              }
-            ]
-          }
-        }));
-      }
-
-      // 3. Signal end of user audio turn so Gemini Live replies immediately
-      this.ws.send(JSON.stringify({
-        realtimeInput: {
-          audioStreamEnd: true
-        }
-      }));
-
-      return true;
     } catch (err: any) {
-      logger.error(`[GeminiLive] Gagal mengirim audio turn:`, err);
+      logger.error(`[GeminiLive] Gagal mengirim metadata pembicara:`, err);
       this.failActiveTurn(err);
-      return false;
+      return null;
     }
+
+    let ended = false;
+    const wsRef = this.ws;
+
+    return {
+      sendPcm48kStereo: (chunk: Buffer) => {
+        if (ended || !wsRef || wsRef.readyState !== WebSocket.OPEN) return;
+        const pcm16kMono = downsample48kStereoTo16kMono(chunk);
+        if (pcm16kMono.length === 0) return;
+
+        // Keep WebSocket frames compact (~100ms = 3200 bytes)
+        const CHUNK_SIZE = 3200;
+        for (let offset = 0; offset < pcm16kMono.length; offset += CHUNK_SIZE) {
+          const slice = pcm16kMono.subarray(offset, offset + CHUNK_SIZE);
+          try {
+            wsRef.send(JSON.stringify({
+              realtimeInput: {
+                audio: {
+                  mimeType: "audio/pcm;rate=16000",
+                  data: slice.toString("base64")
+                }
+              }
+            }));
+          } catch (_) {}
+        }
+      },
+      endStream: () => {
+        if (ended) return;
+        ended = true;
+        if (wsRef && wsRef.readyState === WebSocket.OPEN) {
+          try {
+            wsRef.send(JSON.stringify({
+              realtimeInput: {
+                audioStreamEnd: true
+              }
+            }));
+          } catch (_) {}
+        }
+      },
+      abort: () => {
+        if (ended) return;
+        ended = true;
+        this.finalizeAudioStream();
+        if (this.turnTimeout) {
+          clearTimeout(this.turnTimeout);
+          this.turnTimeout = null;
+        }
+        this.activeCallbacks = null;
+      }
+    };
   }
 
   public close() {
-    if (this.idleCloseTimer) {
-      clearTimeout(this.idleCloseTimer);
-      this.idleCloseTimer = null;
-    }
     if (this.turnTimeout) {
       clearTimeout(this.turnTimeout);
       this.turnTimeout = null;
     }
     this.finalizeAudioStream();
     this.activeCallbacks = null;
+    this.outputTranscriptBuffer = "";
+    this.inputTranscriptBuffer = "";
     if (this.ws) {
       try { this.ws.close(); } catch (_) {}
       this.ws = null;
     }
     this.isReady = false;
     this.isConnecting = false;
+    this.shouldReconnectSoon = false;
   }
 }
 

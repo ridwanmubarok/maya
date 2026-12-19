@@ -134,13 +134,13 @@ const command: Command = {
       const success = await voiceChatManager.join(voiceChannel);
       if (success) {
         const embed = new EmbedBuilder()
-          .setTitle("Maya Bergabung di Voice Channel")
+          .setTitle("Maya Bergabung di Voice Channel (Gemini Live)")
           .setColor("#10B981")
           .setDescription(
-            `Maya sudah bergabung di **<#${voiceChannel.id}>**!\n\n` +
-            `Gunakan \`/voice ask <pertanyaan>\` untuk mengajak Maya ngobrol langsung lewat suara!`
+            `Maya sudah bergabung di **<#${voiceChannel.id}>** menggunakan **Gemini Live Audio**!\n\n` +
+            `Langsung bicara saja di voice channel untuk mengobrol real-time bersama Maya, atau gunakan \`/voice ask <pertanyaan>\`.`
           )
-          .setFooter({ text: `Server ${guild.name}` })
+          .setFooter({ text: `Server ${guild.name} • Gemini Live Audio` })
           .setTimestamp();
 
         await interaction.editReply({ embeds: [embed] });
@@ -201,7 +201,7 @@ const command: Command = {
           { name: "Pertanyaan Kamu", value: `> ${question}` },
           { name: "Jawaban Maya (Dibacakan di Voice)", value: `\`\`\`\n${reply}\n\`\`\`` }
         )
-        .setFooter({ text: "Maya Voice Engine • Suara sedang diputar di Voice Channel" })
+        .setFooter({ text: "Maya Gemini Live Voice • Audio real-time sedang diputar di Voice Channel" })
         .setTimestamp();
 
       await interaction.editReply({ embeds: [embed] });
