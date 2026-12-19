@@ -102,6 +102,7 @@ export interface GuildVoiceSession {
   connection: VoiceConnection;
   player: AudioPlayer;
   isSpeaking: boolean;
+  lastSpeechEndedAt: number;
   queue: LiveQueueItem[];
   joinedAt: number;
   lastActivityTimestamp: number;
@@ -194,6 +195,7 @@ export class VoiceChatManager {
         connection,
         player,
         isSpeaking: false,
+        lastSpeechEndedAt: 0,
         queue: [],
         joinedAt: Date.now(),
         lastActivityTimestamp: Date.now(),
@@ -205,6 +207,7 @@ export class VoiceChatManager {
       player.on(AudioPlayerStatus.Idle, () => {
         if (session.isSpeaking) {
           session.isSpeaking = false;
+          session.lastSpeechEndedAt = Date.now();
           if (session.queue.length > 0) {
             this.processQueue(guildId);
           }
@@ -218,6 +221,7 @@ export class VoiceChatManager {
         logger.error(`VoiceChatManager: Audio Player error in guild ${guildId}:`, error);
         if (session.isSpeaking) {
           session.isSpeaking = false;
+          session.lastSpeechEndedAt = Date.now();
           this.processQueue(guildId);
         }
       });
@@ -751,9 +755,9 @@ export class VoiceChatManager {
     try {
       const resource = createAudioResource(pcm48kStereoStream, {
         inputType: StreamType.Raw,
-        inlineVolume: true
+        inlineVolume: false,
+        silencePaddingFrames: 5
       });
-      resource.volume?.setVolume(1.0);
       session.player.play(resource);
       logger.info(`[GeminiLive] Memutar audio stream langsung di Voice Channel "${session.channelName}"`);
       return true;

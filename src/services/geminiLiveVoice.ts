@@ -64,11 +64,18 @@ export function downsample48kStereoTo16kMono(pcm48kStereo: Buffer): Buffer {
   return out;
 }
 
+const PCM_FRAME_BYTES = 3840; // 20ms of 48kHz 16-bit Stereo PCM (960 * 2 * 2)
+const PREBUFFER_BYTES = PCM_FRAME_BYTES * 12; // 240ms jitter buffer before playback starts
+const TRAILING_SILENCE = Buffer.alloc(PCM_FRAME_BYTES * 2); // 40ms tail so last syllable never clips
+
 /**
  * Upsample 24kHz Mono 16-bit PCM (Gemini Live) -> 48kHz Stereo 16-bit PCM (Discord)
- * Exact 1:2 ratio with linear interpolation for smooth vocal output.
+ * Exact 1:2 ratio with continuous linear interpolation across chunk boundaries.
  */
-export function upsample24kMonoTo48kStereo(pcm24kMono: Buffer): Buffer {
+export function upsample24kMonoTo48kStereo(
+  pcm24kMono: Buffer,
+  prevSampleState?: { lastSample: number; hasPrev: boolean }
+): Buffer {
   const sampleCount = Math.floor(pcm24kMono.length / 2);
   if (sampleCount === 0) return Buffer.alloc(0);
 
@@ -77,16 +84,23 @@ export function upsample24kMonoTo48kStereo(pcm24kMono: Buffer): Buffer {
 
   for (let i = 0; i < sampleCount; i++) {
     const s0 = pcm24kMono.readInt16LE(i * 2);
-    const s1 = i + 1 < sampleCount ? pcm24kMono.readInt16LE((i + 1) * 2) : s0;
-    const mid = (s0 + s1) >> 1;
+    const prev = i === 0
+      ? (prevSampleState?.hasPrev ? prevSampleState.lastSample : s0)
+      : pcm24kMono.readInt16LE((i - 1) * 2);
+    const mid = (prev + s0) >> 1;
 
     const dstOffset = i * 8;
-    // Frame 0: s0 (L & R)
-    out.writeInt16LE(s0, dstOffset);
-    out.writeInt16LE(s0, dstOffset + 2);
-    // Frame 1: interpolated mid (L & R)
-    out.writeInt16LE(mid, dstOffset + 4);
-    out.writeInt16LE(mid, dstOffset + 6);
+    // Frame 0: interpolated transition from previous sample (L & R)
+    out.writeInt16LE(mid, dstOffset);
+    out.writeInt16LE(mid, dstOffset + 2);
+    // Frame 1: current sample s0 (L & R)
+    out.writeInt16LE(s0, dstOffset + 4);
+    out.writeInt16LE(s0, dstOffset + 6);
+  }
+
+  if (prevSampleState) {
+    prevSampleState.lastSample = pcm24kMono.readInt16LE((sampleCount - 1) * 2);
+    prevSampleState.hasPrev = true;
   }
 
   return out;
@@ -225,6 +239,10 @@ export class GuildLiveSession {
   private isConnecting = false;
   private workingModel: string | null = null;
   private activeAudioStream: PassThrough | null = null;
+  private preBufferChunks: Buffer[] = [];
+  private preBufferBytes = 0;
+  private pcmRemainder: Buffer = Buffer.alloc(0);
+  private upsampleState = { lastSample: 0, hasPrev: false };
   private activeCallbacks: LiveTurnCallbacks | null = null;
   private outputTranscriptBuffer = "";
   private inputTranscriptBuffer = "";
@@ -237,6 +255,10 @@ export class GuildLiveSession {
 
   public isConnected(): boolean {
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN && this.isReady;
+  }
+
+  public isBusy(): boolean {
+    return this.activeCallbacks !== null;
   }
 
   public getWorkingModel(): string | null {
@@ -391,6 +413,7 @@ export class GuildLiveSession {
   private async handleServerMessage(msg: any) {
     // 1. Handle Tool Calls
     if (msg.toolCall?.functionCalls && Array.isArray(msg.toolCall.functionCalls)) {
+      this.refreshTurnTimeout(20_000);
       const responses: any[] = [];
       for (const call of msg.toolCall.functionCalls) {
         let result: Record<string, any> = { ok: true };
@@ -425,19 +448,21 @@ export class GuildLiveSession {
     if (!serverContent) return;
 
     if (serverContent.inputTranscription?.text) {
+      this.refreshTurnTimeout(20_000);
       const chunk = serverContent.inputTranscription.text;
       this.inputTranscriptBuffer += chunk;
       this.activeCallbacks?.onInputTranscript?.(chunk);
     }
 
     if (serverContent.outputTranscription?.text) {
+      this.refreshTurnTimeout(20_000);
       const chunk = serverContent.outputTranscription.text;
       this.outputTranscriptBuffer += chunk;
       this.activeCallbacks?.onOutputTranscript?.(chunk);
     }
 
     if (serverContent.interrupted) {
-      this.finalizeAudioStream();
+      this.finalizeAudioStream(false);
       this.activeCallbacks?.onInterrupted?.();
       return;
     }
@@ -446,17 +471,11 @@ export class GuildLiveSession {
     if (Array.isArray(parts)) {
       for (const part of parts) {
         if (part.inlineData?.data && part.inlineData?.mimeType?.startsWith("audio/pcm")) {
+          this.refreshTurnTimeout(20_000);
           const pcm24k = Buffer.from(part.inlineData.data, "base64");
-          const pcm48kStereo = upsample24kMonoTo48kStereo(pcm24k);
-
-          if (!this.activeAudioStream && this.activeCallbacks) {
-            const stream = new PassThrough();
-            this.activeAudioStream = stream;
-            this.activeCallbacks.onAudioStreamStart(stream);
-          }
-
-          if (this.activeAudioStream && !this.activeAudioStream.destroyed && pcm48kStereo.length > 0) {
-            this.activeAudioStream.write(pcm48kStereo);
+          const pcm48kStereo = upsample24kMonoTo48kStereo(pcm24k, this.upsampleState);
+          if (pcm48kStereo.length > 0) {
+            this.pushOutputPcm48k(pcm48kStereo);
           }
         }
 
@@ -477,7 +496,7 @@ export class GuildLiveSession {
         logger.info(`[GeminiLive] [Maya Voice Transcript] "${fullOutput}"`);
       }
 
-      this.finalizeAudioStream();
+      this.finalizeAudioStream(true);
       const cb = this.activeCallbacks;
       this.activeCallbacks = null;
       this.outputTranscriptBuffer = "";
@@ -490,7 +509,68 @@ export class GuildLiveSession {
     }
   }
 
-  private finalizeAudioStream() {
+  private pushOutputPcm48k(chunk: Buffer) {
+    const combined = this.pcmRemainder.length > 0
+      ? Buffer.concat([this.pcmRemainder, chunk])
+      : chunk;
+
+    const alignedLen = Math.floor(combined.length / PCM_FRAME_BYTES) * PCM_FRAME_BYTES;
+    this.pcmRemainder = combined.subarray(alignedLen);
+    if (alignedLen === 0) return;
+
+    const alignedChunk = combined.subarray(0, alignedLen);
+
+    if (!this.activeAudioStream) {
+      this.preBufferChunks.push(alignedChunk);
+      this.preBufferBytes += alignedChunk.length;
+
+      // Wait until 240ms of frame-aligned audio is ready before handing off to Discord AudioPlayer
+      if (this.preBufferBytes >= PREBUFFER_BYTES && this.activeCallbacks) {
+        const stream = new PassThrough({ highWaterMark: 1024 * 1024 });
+        this.activeAudioStream = stream;
+        stream.write(Buffer.concat(this.preBufferChunks));
+        this.preBufferChunks = [];
+        this.preBufferBytes = 0;
+        this.activeCallbacks.onAudioStreamStart(stream);
+      }
+      return;
+    }
+
+    if (!this.activeAudioStream.destroyed) {
+      this.activeAudioStream.write(alignedChunk);
+    }
+  }
+
+  private finalizeAudioStream(flushRemaining = true) {
+    if (flushRemaining && this.activeCallbacks) {
+      // Handle short responses (< 240ms) that haven't started playing yet
+      if (!this.activeAudioStream && (this.preBufferBytes > 0 || this.pcmRemainder.length > 0)) {
+        const stream = new PassThrough({ highWaterMark: 1024 * 1024 });
+        this.activeAudioStream = stream;
+        if (this.preBufferChunks.length > 0) {
+          stream.write(Buffer.concat(this.preBufferChunks));
+          this.preBufferChunks = [];
+          this.preBufferBytes = 0;
+        }
+        this.activeCallbacks.onAudioStreamStart(stream);
+      }
+
+      if (this.activeAudioStream && !this.activeAudioStream.destroyed) {
+        if (this.pcmRemainder.length > 0) {
+          const padded = Buffer.alloc(PCM_FRAME_BYTES);
+          this.pcmRemainder.copy(padded, 0, 0, Math.min(this.pcmRemainder.length, PCM_FRAME_BYTES));
+          this.activeAudioStream.write(padded);
+        }
+        // Add 40ms trailing silence so Discord doesn't clip the final syllable
+        this.activeAudioStream.write(TRAILING_SILENCE);
+      }
+    }
+
+    this.preBufferChunks = [];
+    this.preBufferBytes = 0;
+    this.pcmRemainder = Buffer.alloc(0);
+    this.upsampleState = { lastSample: 0, hasPrev: false };
+
     if (this.activeAudioStream) {
       try {
         if (!this.activeAudioStream.destroyed) {
@@ -502,7 +582,7 @@ export class GuildLiveSession {
   }
 
   private failActiveTurn(err: Error) {
-    this.finalizeAudioStream();
+    this.finalizeAudioStream(false);
     if (this.turnTimeout) {
       clearTimeout(this.turnTimeout);
       this.turnTimeout = null;
@@ -514,19 +594,26 @@ export class GuildLiveSession {
     cb?.onError?.(err);
   }
 
-  private armTurnCallbacks(callbacks: LiveTurnCallbacks, timeoutMs = 20_000) {
-    this.finalizeAudioStream();
+  private refreshTurnTimeout(timeoutMs = 20_000) {
+    if (!this.activeCallbacks) return;
+    if (this.turnTimeout) clearTimeout(this.turnTimeout);
+    const currentCb = this.activeCallbacks;
+    this.turnTimeout = setTimeout(() => {
+      if (this.activeCallbacks === currentCb) {
+        logger.warn(`[GeminiLive] Turn timeout untuk guild ${this.guildId}`);
+        this.failActiveTurn(new Error("Gemini Live turn timeout"));
+      }
+    }, timeoutMs);
+  }
+
+  private armTurnCallbacks(callbacks: LiveTurnCallbacks, timeoutMs = 25_000) {
+    this.finalizeAudioStream(false);
     if (this.turnTimeout) clearTimeout(this.turnTimeout);
 
     this.outputTranscriptBuffer = "";
     this.inputTranscriptBuffer = "";
     this.activeCallbacks = callbacks;
-    this.turnTimeout = setTimeout(() => {
-      if (this.activeCallbacks === callbacks) {
-        logger.warn(`[GeminiLive] Turn timeout untuk guild ${this.guildId}`);
-        this.failActiveTurn(new Error("Gemini Live turn timeout"));
-      }
-    }, timeoutMs);
+    this.refreshTurnTimeout(timeoutMs);
   }
 
   /**
@@ -607,6 +694,7 @@ export class GuildLiveSession {
     return {
       sendPcm48kStereo: (chunk: Buffer) => {
         if (ended || !wsRef || wsRef.readyState !== WebSocket.OPEN) return;
+        this.refreshTurnTimeout(20_000);
         const pcm16kMono = downsample48kStereoTo16kMono(chunk);
         if (pcm16kMono.length === 0) return;
 
@@ -629,6 +717,7 @@ export class GuildLiveSession {
       endStream: () => {
         if (ended) return;
         ended = true;
+        this.refreshTurnTimeout(15_000);
         if (wsRef && wsRef.readyState === WebSocket.OPEN) {
           try {
             wsRef.send(JSON.stringify({
@@ -642,7 +731,7 @@ export class GuildLiveSession {
       abort: () => {
         if (ended) return;
         ended = true;
-        this.finalizeAudioStream();
+        this.finalizeAudioStream(false);
         if (this.turnTimeout) {
           clearTimeout(this.turnTimeout);
           this.turnTimeout = null;
@@ -657,7 +746,7 @@ export class GuildLiveSession {
       clearTimeout(this.turnTimeout);
       this.turnTimeout = null;
     }
-    this.finalizeAudioStream();
+    this.finalizeAudioStream(false);
     this.activeCallbacks = null;
     this.outputTranscriptBuffer = "";
     this.inputTranscriptBuffer = "";

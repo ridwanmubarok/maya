@@ -12,8 +12,26 @@ import { werewolfManager } from "./werewolfManager";
 import { dndManager } from "./dndManager";
 import { logger } from "../utils/logger";
 
-// Minimum speech threshold before opening/forwarding a live stream (0.3s at 48kHz stereo 16-bit PCM)
-const MIN_SPEECH_BYTES = 57_600;
+// Minimum speech threshold before opening/forwarding a live stream (0.4s at 48kHz stereo 16-bit PCM)
+const MIN_SPEECH_BYTES = 76_800;
+// Minimum RMS volume to treat audio as real human speech (filters out silent open-mic / fan hum / quiet echo)
+const MIN_SPEECH_RMS = 450;
+// Cooldown after Maya finishes speaking so trailing speaker echo doesn't re-trigger her
+const ECHO_COOLDOWN_MS = 650;
+
+function computePcmRms(pcm: Buffer): number {
+  const sampleCount = Math.floor(pcm.length / 2);
+  if (sampleCount === 0) return 0;
+  let sumSq = 0;
+  // Sample every 4th sample for fast RMS estimation
+  let sampled = 0;
+  for (let i = 0; i < sampleCount; i += 4) {
+    const s = pcm.readInt16LE(i * 2);
+    sumSq += s * s;
+    sampled++;
+  }
+  return sampled > 0 ? Math.sqrt(sumSq / sampled) : 0;
+}
 
 export class VoiceReceiverManager {
   private static instance: VoiceReceiverManager;
@@ -200,6 +218,11 @@ export class VoiceReceiverManager {
 
       if (!geminiLiveVoiceManager.isAvailable()) return;
 
+      // Do not listen while Maya is speaking, right after she finished (echo tail), or while Gemini Live is generating a reply
+      if (session.isSpeaking) return;
+      if (Date.now() - session.lastSpeechEndedAt < ECHO_COOLDOWN_MS) return;
+      if (geminiLiveVoiceManager.getSession(guildId).isBusy()) return;
+
       // Prevent overlapping raw PCM streams from multiple simultaneous speakers in the same guild
       if (this.activeSpeakerPerGuild.has(guildId)) return;
 
@@ -217,7 +240,7 @@ export class VoiceReceiverManager {
         const opusStream = receiver.subscribe(userId, {
           end: {
             behavior: EndBehaviorType.AfterSilence,
-            duration: 500
+            duration: 1100
           }
         });
 
@@ -231,6 +254,7 @@ export class VoiceReceiverManager {
         let bufferedBytes = 0;
         let streamOpening = false;
         let streamEnded = false;
+        let discarded = false;
         let liveHandle: LiveAudioStreamHandle | null = null;
 
         const releaseSpeaker = () => {
@@ -240,16 +264,29 @@ export class VoiceReceiverManager {
         };
 
         const openLiveStream = async () => {
-          if (streamOpening || liveHandle) return;
-          streamOpening = true;
+          if (streamOpening || liveHandle || discarded) return;
 
-          // Barge-in: interrupt Maya if she is currently speaking while user clearly talks
-          if (session.isSpeaking) {
-            voiceChatManager.interruptPlayback(guildId);
+          // Re-check guards right before opening Live stream
+          const liveSession = geminiLiveVoiceManager.getSession(guildId);
+          if (session.isSpeaking || Date.now() - session.lastSpeechEndedAt < ECHO_COOLDOWN_MS || liveSession.isBusy()) {
+            discarded = true;
+            pendingChunks = [];
+            return;
           }
 
-          logger.info(`[GeminiLive] Streaming suara real-time dari ${displayName} (${guildId})...`);
-          const liveSession = geminiLiveVoiceManager.getSession(guildId);
+          // Check RMS loudness of pre-buffer to filter out background noise / mic static
+          const preBuf = Buffer.concat(pendingChunks);
+          const rms = computePcmRms(preBuf);
+          if (rms < MIN_SPEECH_RMS) {
+            // Keep rolling window of latest audio in case user starts talking loudly shortly after mic opens
+            pendingChunks = [preBuf.subarray(Math.max(0, preBuf.length - 19_200))];
+            bufferedBytes = pendingChunks[0].length;
+            return;
+          }
+
+          streamOpening = true;
+          logger.info(`[GeminiLive] Streaming suara real-time dari ${displayName} (${guildId}, rms: ${Math.round(rms)})...`);
+
           const handle = await liveSession.beginAudioStream(displayName, isAmubhya, humanCount, {
             onAudioStreamStart: (pcmStream) => {
               voiceChatManager.playRawPcmStream(guildId, pcmStream).catch(() => {});
@@ -286,6 +323,7 @@ export class VoiceReceiverManager {
 
         decoder.on("data", (chunk: Buffer) => {
           session.lastActivityTimestamp = Date.now();
+          if (discarded) return;
 
           if (liveHandle) {
             liveHandle.sendPcm48kStereo(chunk);
@@ -295,7 +333,7 @@ export class VoiceReceiverManager {
           pendingChunks.push(chunk);
           bufferedBytes += chunk.length;
 
-          // Only open/interrupt once sustained human speech (> 0.3s) is detected
+          // Only open once sustained speech (> 0.4s) passes RMS gate
           if (bufferedBytes >= MIN_SPEECH_BYTES && !streamOpening) {
             openLiveStream().catch((err) => {
               logger.error(`[GeminiLive] Gagal membuka live audio stream:`, err);
@@ -308,8 +346,7 @@ export class VoiceReceiverManager {
           session.lastActivityTimestamp = Date.now();
           releaseSpeaker();
 
-          // Ignore micro noise clicks under 0.3s
-          if (!streamOpening && bufferedBytes < MIN_SPEECH_BYTES) {
+          if (discarded || !streamOpening) {
             pendingChunks = [];
             return;
           }
