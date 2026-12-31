@@ -1,0 +1,83 @@
+[package]
+name = "maya-rs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Lightweight, fast Rust port of Maya Discord Bot with embedded compact minimalist dashboard and game connectors"
+
+[dependencies]
+# Discord Bot (0.12.x stable, single rustls/ring stack)
+serenity = { version = "0.12.5", default-features = false, features = [
+    "builder",
+    "cache",
+    "chrono",
+    "client",
+    "gateway",
+    "http",
+    "model",
+    "rustls_backend",
+    "utils",
+] }
+
+# Async runtime
+tokio = { version = "1.55.1", features = [
+    "rt-multi-thread",
+    "macros",
+    "signal",
+    "time",
+    "sync",
+    "net",
+] }
+
+# Web Dashboard & Embedded Static Assets (axum 0.8 route syntax: /{id})
+axum = { version = "0.8.9", features = ["macros"] }
+tower = "0.5.3"
+tower-http = { version = "0.7.1", features = ["cors", "trace"] }
+rust-embed = { version = "8.14.0", features = ["mime-guess"] }
+mime_guess = "2.0.5"
+futures-util = "0.3"
+tokio-stream = { version = "0.1", features = ["sync"] }
+
+# PostgreSQL (sqlx 0.8.6 for broad MSRV >= 1.85 compatibility + single ring provider)
+sqlx = { version = "0.8.6", default-features = false, features = [
+    "runtime-tokio",
+    "postgres",
+    "tls-rustls",
+    "chrono",
+    "uuid",
+    "json",
+] }
+
+# HTTP Client (matched to 0.12.x to avoid compiling two reqwest copies + dual crypto providers)
+reqwest = { version = "0.12.28", default-features = false, features = [
+    "rustls-tls",
+    "json",
+    "http2",
+    "charset",
+    "system-proxy",
+] }
+
+# Scheduler (6-field seconds-first cron expressions)
+tokio-cron-scheduler = { version = "0.15.1", features = ["signal"] }
+
+# Connector Crypto (SHA-256 hashing & constant-time verification)
+sha2 = "0.10"
+hex = "0.4"
+subtle = "2.6"
+
+# Serialization, Dates, IDs, Config, Logging, Errors
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"
+chrono = { version = "0.4.46", features = ["serde"] }
+uuid = { version = "1.30.1", features = ["v4", "serde"] }
+dotenvy = "0.15.7"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+anyhow = "1.0.105"
+thiserror = "2.0.28"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

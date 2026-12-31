@@ -1,0 +1,13 @@
+services:
+  maya-rs:
+    build: .
+    container_name: maya_rs
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${PORT:-3000}:3000"
+    mem_limit: 128m
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1

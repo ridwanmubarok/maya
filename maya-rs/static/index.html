@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Maya — Control Plane</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-l"><div class="mark">M</div><span>Maya</span></div>
+        <span class="kbd">rust</span>
+      </div>
+      <select id="guild-select" class="select" aria-label="Pilih server Discord">
+        <option value="demo-guild">The Checkpoint Server</option>
+      </select>
+      <div id="nav" style="display:flex;flex-direction:column;gap:6px"></div>
+      <div class="sidebar-foot">
+        <div class="status"><span class="dot"></span><span id="status-text">Preview Mode</span></div>
+        <button class="btn btn-sm" id="auth-btn" onclick="document.getElementById('login-bg').classList.add('open')">Passcode Login</button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="row">
+          <button class="btn btn-sm menu-btn" onclick="document.getElementById('sidebar').classList.toggle('open')">Menu</button>
+          <span class="card-s">Maya /</span>
+          <strong id="page-title" style="font-size:13px">Overview</strong>
+        </div>
+        <div class="row">
+          <span class="dirty-pill" id="dirty-pill">Belum disimpan</span>
+          <button class="btn btn-sm" onclick="openPalette()">Jump to... <span class="kbd">⌘K</span></button>
+          <button class="btn btn-primary btn-sm" id="save-btn" onclick="saveConfig()" style="display:none">Save Changes</button>
+        </div>
+      </header>
+
+      <main class="content"><div class="container" id="view-root"></div></main>
+    </div>
+  </div>
+
+  <!-- Command Palette -->
+  <div class="overlay" id="palette-bg" onclick="if(event.target===this)this.classList.remove('open')">
+    <div class="modal">
+      <input class="palette-in" id="palette-in" placeholder="Cari menu (Overview, Automod, Shop, AI...)" oninput="filterPalette(this.value)">
+      <div class="palette-list" id="palette-list"></div>
+    </div>
+  </div>
+
+  <!-- Add Shop Item Modal -->
+  <div class="overlay center" id="item-bg" onclick="if(event.target===this)this.classList.remove('open')">
+    <form class="modal modal-pad" style="width:min(380px,92vw)" onsubmit="submitNewItem(event)">
+      <strong style="font-size:15px">Tambah Item Katalog</strong>
+      <div class="field"><label>Judul Item</label><input class="input" id="item-title" placeholder="Robux 800" required></div>
+      <div class="form-grid">
+        <div class="field"><label>Kategori</label><input class="input mono" id="item-cat" value="GAME" required></div>
+        <div class="field"><label>Harga (RTK)</label><input class="input mono" id="item-price" type="number" min="0" value="5000" required></div>
+      </div>
+      <div class="field"><label>Deskripsi</label><input class="input" id="item-desc" placeholder="Voucher resmi"></div>
+      <div class="row" style="justify-content:flex-end;margin-top:4px">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="document.getElementById('item-bg').classList.remove('open')">Batal</button>
+        <button class="btn btn-primary btn-sm" type="submit">Simpan Item</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Create Connector Modal -->
+  <div class="overlay center" id="conn-bg" onclick="if(event.target===this)this.classList.remove('open')">
+    <form class="modal modal-pad" style="width:min(450px,92vw)" onsubmit="submitNewConnector(event)">
+      <strong style="font-size:15px">Buat Game / Roblox Connector</strong>
+      <span class="card-s">Secret key hanya ditampilkan sekali saat dibuat dan disimpan sebagai hash SHA-256.</span>
+      <div class="form-grid">
+        <div class="field"><label>Nama Connector</label><input class="input" id="conn-name" placeholder="PULAU Live Feed" required></div>
+        <div class="field"><label>Platform</label><select class="select" id="conn-platform"><option value="ROBLOX">ROBLOX</option><option value="MINECRAFT">MINECRAFT</option><option value="CUSTOM">CUSTOM</option></select></div>
+        <div class="field full"><label>Target Discord Channel ID</label><input class="input mono" id="conn-channel" placeholder="123456789012345678" required></div>
+        <div class="field full"><label>Allowed Roblox Place IDs (opsional, pisahkan koma)</label><input class="input mono" id="conn-places" placeholder="Kosongkan untuk semua place, atau 123456,789012"></div>
+        <div class="field"><label>Allowed Events</label><input class="input mono" id="conn-events" value="*"></div>
+        <div class="field"><label>Rate Limit / Menit</label><input class="input mono" id="conn-rate" type="number" min="1" max="300" value="30"></div>
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:4px">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="document.getElementById('conn-bg').classList.remove('open')">Batal</button>
+        <button class="btn btn-primary btn-sm" type="submit">Buat &amp; Generate Key</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Connector Secret & Setup Modal -->
+  <div class="overlay center" id="conn-secret-bg" onclick="if(event.target===this)this.classList.remove('open')">
+    <div class="modal modal-pad" style="width:min(520px,94vw)">
+      <div class="row" style="justify-content:space-between">
+        <strong style="font-size:15px" id="cs-title">Setup Connector</strong>
+        <button class="btn btn-ghost btn-sm" onclick="document.getElementById('conn-secret-bg').classList.remove('open')">Tutup</button>
+      </div>
+      <div class="field">
+        <label>Ingest Endpoint URL (otomatis mengikuti domain aktif)</label>
+        <div class="row"><input class="input mono" id="cs-url" readonly><button class="btn btn-sm" type="button" onclick="copyField('cs-url')">Copy</button></div>
+      </div>
+      <div class="field" id="cs-secret-wrap">
+        <label>Secret Key (simpan di Creator Hub &rarr; Secrets Store sebagai <code>MayaConnectorKey</code>)</label>
+        <div class="row"><input class="input mono" id="cs-secret" readonly><button class="btn btn-primary btn-sm" type="button" onclick="copyField('cs-secret')">Copy Key</button></div>
+      </div>
+      <div class="field">
+        <label>Snippet Roblox ServerScript (Luau)</label>
+        <textarea class="textarea mono" id="cs-snippet" style="min-height:118px;font-size:11px" readonly></textarea>
+      </div>
+    </div>
+  </div>
+
+  <!-- Login Modal -->
+  <div class="overlay center" id="login-bg" onclick="if(event.target===this)this.classList.remove('open')">
+    <form class="modal modal-pad" style="width:min(340px,92vw)" onsubmit="submitLogin(event)">
+      <strong style="font-size:15px">Maya Control Plane</strong>
+      <span class="card-s">Masukkan <code class="mono">DASHBOARD_PASSWORD</code> untuk terhubung ke API Rust.</span>
+      <input class="input mono" type="password" id="login-pass" placeholder="Passcode" required>
+      <button class="btn btn-primary" type="submit">Masuk</button>
+    </form>
+  </div>
+
+  <div id="toast"></div>
+  <script src="/ui.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
