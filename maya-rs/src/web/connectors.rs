@@ -264,7 +264,7 @@ async fn ingest_event(
             .embed(embed)
             .allowed_mentions(CreateAllowedMentions::new());
 
-        match ChannelId::new(ch_id).send_message(http, msg).await {
+        match ChannelId::new(ch_id).send_message(http.as_ref(), msg).await {
             Ok(_) => delivery_status = "DELIVERED",
             Err(err) => {
                 tracing::warn!(connector = %conn.id, error = %err, "Failed to post connector embed");
