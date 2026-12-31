@@ -304,6 +304,14 @@ pub async fn delete_connector(
     guild_id: &str,
     id: &str,
 ) -> Result<bool, sqlx::Error> {
+    let _ = sqlx::query(
+        r#"DELETE FROM "GameConnectorEvent" WHERE "connectorId" = $1 AND "guildId" = $2"#,
+    )
+    .bind(id)
+    .bind(guild_id)
+    .execute(pool)
+    .await;
+
     let res = sqlx::query(r#"DELETE FROM "GameConnector" WHERE id = $1 AND "guildId" = $2"#)
         .bind(id)
         .bind(guild_id)

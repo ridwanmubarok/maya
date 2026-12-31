@@ -10,6 +10,8 @@ const ICONS = {
   bag: '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4zM3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/>',
   spark: '<path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1M7.7 16.3l-2.1 2.1"/>',
   plug: '<path d="M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 0 1-12 0V8z"/>',
+  puzzle: '<path d="M14 4a2 2 0 1 1 4 0v2h2a2 2 0 0 1 2 2v4h-2a2 2 0 1 0 0 4h2v4a2 2 0 0 1-2 2h-4v-2a2 2 0 1 0-4 0v2H6a2 2 0 0 1-2-2v-4H2a2 2 0 1 1 0-4h2V8a2 2 0 0 1 2-2h4V4a2 2 0 0 1 4 0z"/>',
+  book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
 };
 
 window.UI = {
@@ -146,12 +148,17 @@ window.UI = {
     const title = cfg.welcomeTitle || 'Selamat Datang!';
     const desc = (cfg.welcomeMessage || '')
       .replaceAll('{username}', 'amubhya')
-      .replaceAll('{guildName}', 'The Checkpoint')
-      .replaceAll('{memberCount}', '1,285');
+      .replaceAll('{guildName}', cfg.guildName || 'Server Discord')
+      .replaceAll('{memberCount}', '72');
     const img = (cfg.welcomeImage || '').trim();
     return `<div class="embed">
-      <div class="embed-t">${this.esc(title)}</div>
-      <div class="embed-d">${this.esc(desc)}</div>
+      <div class="row" style="justify-content:space-between;align-items:flex-start">
+        <div style="min-width:0;flex:1">
+          <div class="embed-t">${this.esc(title)}</div>
+          <div class="embed-d">${this.esc(desc)}</div>
+        </div>
+        ${cfg.welcomeThumbnail ? '<div class="avatar" style="width:42px;height:42px;font-size:13px;flex-shrink:0">AM</div>' : ''}
+      </div>
       ${img ? `<img class="embed-i" src="${this.esc(img)}" alt="">` : ''}
     </div>`;
   },

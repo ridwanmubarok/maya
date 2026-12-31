@@ -91,29 +91,37 @@ pub async fn update_guild_config(
             "dailyRiddlePostHour" = COALESCE($16, "dailyRiddlePostHour"),
             "dailyLeaderboardPostHour" = COALESCE($17, "dailyLeaderboardPostHour"),
             "dailyRiddleRewardAmount" = COALESCE($18, "dailyRiddleRewardAmount"),
-            "dailyPollChannelId" = NULLIF(COALESCE($19, "dailyPollChannelId"), ''),
-            "dailyPollEnabled" = COALESCE($20, "dailyPollEnabled"),
-            "dailyPollPostHour" = COALESCE($21, "dailyPollPostHour"),
-            "dailyPollRewardAmount" = COALESCE($22, "dailyPollRewardAmount"),
-            "menfessChannelId" = NULLIF(COALESCE($23, "menfessChannelId"), ''),
-            "menfessEnabled" = COALESCE($24, "menfessEnabled"),
-            "voiceRewardEnabled" = COALESCE($25, "voiceRewardEnabled"),
-            "voiceRewardIntervalMin" = COALESCE($26, "voiceRewardIntervalMin"),
-            "voiceRewardAmount" = COALESCE($27, "voiceRewardAmount"),
-            "storyChannelId" = NULLIF(COALESCE($28, "storyChannelId"), ''),
-            "storyEnabled" = COALESCE($29, "storyEnabled"),
-            "storyStartHour" = COALESCE($30, "storyStartHour"),
-            "storyPublishHour" = COALESCE($31, "storyPublishHour"),
-            "pantunEnabled" = COALESCE($32, "pantunEnabled"),
-            "pantunChannelId" = NULLIF(COALESCE($33, "pantunChannelId"), ''),
-            "pantunStartHour" = COALESCE($34, "pantunStartHour"),
-            "pantunCloseHour" = COALESCE($35, "pantunCloseHour"),
-            "monthlyResetEnabled" = COALESCE($36, "monthlyResetEnabled"),
-            "monthlyRedeemQuota" = COALESCE($37, "monthlyRedeemQuota"),
-            "levelingEnabled" = COALESCE($38, "levelingEnabled"),
-            "levelUpChannelId" = NULLIF(COALESCE($39, "levelUpChannelId"), ''),
-            "levelUpMessage" = COALESCE($40, "levelUpMessage"),
-            "updatedAt" = $41
+            "dailyRiddleCloseRewardAmount" = COALESCE($19, "dailyRiddleCloseRewardAmount"),
+            "dailyPollChannelId" = NULLIF(COALESCE($20, "dailyPollChannelId"), ''),
+            "dailyPollEnabled" = COALESCE($21, "dailyPollEnabled"),
+            "dailyPollPostHour" = COALESCE($22, "dailyPollPostHour"),
+            "dailyPollRewardAmount" = COALESCE($23, "dailyPollRewardAmount"),
+            "menfessChannelId" = NULLIF(COALESCE($24, "menfessChannelId"), ''),
+            "menfessEnabled" = COALESCE($25, "menfessEnabled"),
+            "voiceRewardEnabled" = COALESCE($26, "voiceRewardEnabled"),
+            "voiceRewardIntervalMin" = COALESCE($27, "voiceRewardIntervalMin"),
+            "voiceRewardAmount" = COALESCE($28, "voiceRewardAmount"),
+            "storyChannelId" = NULLIF(COALESCE($29, "storyChannelId"), ''),
+            "storyEnabled" = COALESCE($30, "storyEnabled"),
+            "storyStartHour" = COALESCE($31, "storyStartHour"),
+            "storyPublishHour" = COALESCE($32, "storyPublishHour"),
+            "storyWordReward" = COALESCE($33, "storyWordReward"),
+            "storyMvpReward" = COALESCE($34, "storyMvpReward"),
+            "pantunEnabled" = COALESCE($35, "pantunEnabled"),
+            "pantunChannelId" = NULLIF(COALESCE($36, "pantunChannelId"), ''),
+            "pantunStartHour" = COALESCE($37, "pantunStartHour"),
+            "pantunCloseHour" = COALESCE($38, "pantunCloseHour"),
+            "pantunRewardAmount" = COALESCE($39, "pantunRewardAmount"),
+            "pantunMvpReward" = COALESCE($40, "pantunMvpReward"),
+            "monthlyResetEnabled" = COALESCE($41, "monthlyResetEnabled"),
+            "monthlyResetChannelId" = NULLIF(COALESCE($42, "monthlyResetChannelId"), ''),
+            "rewardChannelId" = NULLIF(COALESCE($43, "rewardChannelId"), ''),
+            "historyChannelId" = NULLIF(COALESCE($44, "historyChannelId"), ''),
+            "monthlyRedeemQuota" = COALESCE($45, "monthlyRedeemQuota"),
+            "levelingEnabled" = COALESCE($46, "levelingEnabled"),
+            "levelUpChannelId" = NULLIF(COALESCE($47, "levelUpChannelId"), ''),
+            "levelUpMessage" = COALESCE($48, "levelUpMessage"),
+            "updatedAt" = $49
         WHERE "guildId" = $1
         RETURNING *
         "#,
@@ -136,6 +144,7 @@ pub async fn update_guild_config(
     .bind(patch.daily_riddle_post_hour)
     .bind(patch.daily_leaderboard_post_hour)
     .bind(patch.daily_riddle_reward_amount)
+    .bind(patch.daily_riddle_close_reward_amount)
     .bind(&patch.daily_poll_channel_id)
     .bind(patch.daily_poll_enabled)
     .bind(patch.daily_poll_post_hour)
@@ -149,11 +158,18 @@ pub async fn update_guild_config(
     .bind(patch.story_enabled)
     .bind(patch.story_start_hour)
     .bind(patch.story_publish_hour)
+    .bind(patch.story_word_reward)
+    .bind(patch.story_mvp_reward)
     .bind(patch.pantun_enabled)
     .bind(&patch.pantun_channel_id)
     .bind(patch.pantun_start_hour)
     .bind(patch.pantun_close_hour)
+    .bind(patch.pantun_reward_amount)
+    .bind(patch.pantun_mvp_reward)
     .bind(patch.monthly_reset_enabled)
+    .bind(&patch.monthly_reset_channel_id)
+    .bind(&patch.reward_channel_id)
+    .bind(&patch.history_channel_id)
     .bind(patch.monthly_redeem_quota)
     .bind(patch.leveling_enabled)
     .bind(&patch.level_up_channel_id)
@@ -472,4 +488,131 @@ pub async fn award_message_xp(
         return Ok(Some(new_level));
     }
     Ok(None)
+}
+
+pub async fn get_mabar_sessions(
+    pool: &PgPool,
+    guild_id: &str,
+) -> Result<Vec<models::GameSession>, sqlx::Error> {
+    sqlx::query_as::<_, models::GameSession>(
+        r#"
+        SELECT id, "guildId", "channelId", game, description, "playTime",
+               "gameUrl", "maxPlayers", "creatorName", status, "createdAt"
+        FROM "GameSession"
+        WHERE "guildId" = $1
+        ORDER BY "createdAt" DESC
+        LIMIT 50
+        "#,
+    )
+    .bind(guild_id)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn update_mabar_status(
+    pool: &PgPool,
+    guild_id: &str,
+    id: &str,
+    status: &str,
+) -> Result<bool, sqlx::Error> {
+    let res = sqlx::query(
+        r#"UPDATE "GameSession" SET status = $3 WHERE id = $1 AND "guildId" = $2"#,
+    )
+    .bind(id)
+    .bind(guild_id)
+    .bind(status)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+pub async fn get_reaction_role_menus(
+    pool: &PgPool,
+    guild_id: &str,
+) -> Result<Vec<models::ReactionRoleMenu>, sqlx::Error> {
+    sqlx::query_as::<_, models::ReactionRoleMenu>(
+        r#"
+        SELECT id, "guildId", "channelId", "messageId", title, description, color, "createdAt"
+        FROM "ReactionRoleMenu"
+        WHERE "guildId" = $1
+        ORDER BY "createdAt" DESC
+        LIMIT 50
+        "#,
+    )
+    .bind(guild_id)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn delete_reaction_role_menu(
+    pool: &PgPool,
+    guild_id: &str,
+    id: &str,
+) -> Result<bool, sqlx::Error> {
+    let res = sqlx::query(
+        r#"DELETE FROM "ReactionRoleMenu" WHERE id = $1 AND "guildId" = $2"#,
+    )
+    .bind(id)
+    .bind(guild_id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+pub async fn get_ai_history(
+    pool: &PgPool,
+    guild_id: &str,
+    limit: i64,
+) -> Result<Vec<models::AiChatMessage>, sqlx::Error> {
+    sqlx::query_as::<_, models::AiChatMessage>(
+        r#"
+        SELECT id, "guildId", "userId", username, role, content, "createdAt"
+        FROM "AiChatMessage"
+        WHERE "guildId" = $1
+        ORDER BY "createdAt" DESC
+        LIMIT $2
+        "#,
+    )
+    .bind(guild_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn clear_ai_history(pool: &PgPool, guild_id: &str) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(r#"DELETE FROM "AiChatMessage" WHERE "guildId" = $1"#)
+        .bind(guild_id)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn adjust_economy_score(
+    pool: &PgPool,
+    guild_id: &str,
+    user_id: &str,
+    username: &str,
+    delta: i32,
+) -> Result<TriviaScore, sqlx::Error> {
+    let now = Utc::now().naive_utc();
+    sqlx::query_as::<_, TriviaScore>(
+        r#"
+        INSERT INTO "TriviaScore" ("guildId", "userId", username, score, "createdAt", "updatedAt")
+        VALUES ($1, $2, $3, GREATEST(0, $4), $5, $5)
+        ON CONFLICT ("guildId", "userId") DO UPDATE SET
+            username = CASE WHEN $3 <> '' THEN $3 ELSE "TriviaScore".username END,
+            score = GREATEST(0, "TriviaScore".score + $4),
+            "updatedAt" = $5
+        RETURNING id, "guildId", "userId", username, score, "dailyScore", "dailyQuizScore",
+                  "participatedVoice", "participatedTrivia", "participatedPoll",
+                  "participatedStory", "participatedPantun"
+        "#,
+    )
+    .bind(guild_id)
+    .bind(user_id)
+    .bind(username)
+    .bind(delta)
+    .bind(now)
+    .fetch_one(pool)
+    .await
 }

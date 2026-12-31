@@ -129,6 +129,7 @@ pub struct GuildConfigPatch {
     pub daily_riddle_post_hour: Option<i32>,
     pub daily_leaderboard_post_hour: Option<i32>,
     pub daily_riddle_reward_amount: Option<i32>,
+    pub daily_riddle_close_reward_amount: Option<i32>,
     pub daily_poll_channel_id: Option<String>,
     pub daily_poll_enabled: Option<bool>,
     pub daily_poll_post_hour: Option<i32>,
@@ -142,11 +143,18 @@ pub struct GuildConfigPatch {
     pub story_enabled: Option<bool>,
     pub story_start_hour: Option<i32>,
     pub story_publish_hour: Option<i32>,
+    pub story_word_reward: Option<i32>,
+    pub story_mvp_reward: Option<i32>,
     pub pantun_enabled: Option<bool>,
     pub pantun_channel_id: Option<String>,
     pub pantun_start_hour: Option<i32>,
     pub pantun_close_hour: Option<i32>,
+    pub pantun_reward_amount: Option<i32>,
+    pub pantun_mvp_reward: Option<i32>,
     pub monthly_reset_enabled: Option<bool>,
+    pub monthly_reset_channel_id: Option<String>,
+    pub reward_channel_id: Option<String>,
+    pub history_channel_id: Option<String>,
     pub monthly_redeem_quota: Option<i32>,
     pub leveling_enabled: Option<bool>,
     pub level_up_channel_id: Option<String>,
@@ -328,4 +336,78 @@ pub struct OverviewStats {
     pub total_rtk_circulating: i64,
     pub total_events_24h: i64,
     pub hourly_activity: Vec<AnalyticsBucket>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct GameSession {
+    pub id: String,
+    #[sqlx(rename = "guildId")]
+    pub guild_id: String,
+    #[sqlx(rename = "channelId")]
+    pub channel_id: String,
+    pub game: String,
+    pub description: String,
+    #[sqlx(rename = "playTime")]
+    pub play_time: String,
+    #[sqlx(rename = "gameUrl")]
+    pub game_url: Option<String>,
+    #[sqlx(rename = "maxPlayers")]
+    pub max_players: i32,
+    #[sqlx(rename = "creatorName")]
+    pub creator_name: String,
+    pub status: String,
+    #[sqlx(rename = "createdAt")]
+    pub created_at: NaiveDateTime,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionRoleMenu {
+    pub id: String,
+    #[sqlx(rename = "guildId")]
+    pub guild_id: String,
+    #[sqlx(rename = "channelId")]
+    pub channel_id: String,
+    #[sqlx(rename = "messageId")]
+    pub message_id: String,
+    pub title: String,
+    pub description: String,
+    pub color: String,
+    #[sqlx(rename = "createdAt")]
+    pub created_at: NaiveDateTime,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChatMessage {
+    pub id: i32,
+    #[sqlx(rename = "guildId")]
+    pub guild_id: String,
+    #[sqlx(rename = "userId")]
+    pub user_id: String,
+    pub username: String,
+    pub role: String,
+    pub content: String,
+    #[sqlx(rename = "createdAt")]
+    pub created_at: NaiveDateTime,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdjustEconomyBody {
+    pub user_id: String,
+    pub username: String,
+    pub delta: i32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendEmbedBody {
+    pub channel_id: String,
+    pub title: String,
+    pub description: String,
+    pub color: Option<String>,
+    pub image_url: Option<String>,
+    pub footer: Option<String>,
 }

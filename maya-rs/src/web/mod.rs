@@ -117,8 +117,38 @@ async fn events_sse(
 }
 
 async fn list_guilds(State(state): State<AppState>) -> Result<impl IntoResponse, AppError> {
-    let guilds = db::list_guilds(&state.pool).await?;
-    Ok(Json(guilds))
+    let mut name_map = std::collections::HashMap::<String, String>::new();
+    let mut ordered_ids = Vec::<String>::new();
+
+    if let Some(http) = &state.discord_http {
+        if let Ok(discord_guilds) = http.get_guilds(None, Some(100)).await {
+            for g in discord_guilds {
+                let id = g.id.get().to_string();
+                name_map.insert(id.clone(), g.name);
+                ordered_ids.push(id);
+            }
+        }
+    }
+
+    let db_guilds = db::list_guilds(&state.pool).await?;
+    for g in db_guilds {
+        if !name_map.contains_key(&g.guild_id) {
+            ordered_ids.push(g.guild_id);
+        }
+    }
+
+    let result: Vec<serde_json::Value> = ordered_ids
+        .into_iter()
+        .map(|id| {
+            let name = name_map
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| format!("Server {id}"));
+            json!({ "guildId": id, "name": name })
+        })
+        .collect();
+
+    Ok(Json(result))
 }
 
 async fn get_guild_config(
@@ -251,6 +281,128 @@ async fn get_menfess(
     Ok(Json(logs))
 }
 
+async fn adjust_economy(
+    State(state): State<AppState>,
+    Path(guild_id): Path<String>,
+    Json(body): Json<db::models::AdjustEconomyBody>,
+) -> Result<impl IntoResponse, AppError> {
+    if body.user_id.trim().is_empty() || body.delta == 0 {
+        return Err(AppError::BadRequest("User ID dan nominal perubahan wajib diisi".into()));
+    }
+    let updated = db::adjust_economy_score(
+        &state.pool,
+        &guild_id,
+        body.user_id.trim(),
+        body.username.trim(),
+        body.delta,
+    )
+    .await?;
+    Ok(Json(updated))
+}
+
+async fn send_embed(
+    State(state): State<AppState>,
+    Path(_guild_id): Path<String>,
+    Json(body): Json<db::models::SendEmbedBody>,
+) -> Result<impl IntoResponse, AppError> {
+    if body.channel_id.trim().is_empty() || body.title.trim().is_empty() {
+        return Err(AppError::BadRequest("Channel ID dan Judul Embed wajib diisi".into()));
+    }
+    let Some(http) = &state.discord_http else {
+        return Err(AppError::BadRequest("Bot Discord belum aktif".into()));
+    };
+    let ch_id = body
+        .channel_id
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| AppError::BadRequest("Channel ID harus berupa angka".into()))?;
+
+    let color_hex = body
+        .color
+        .as_deref()
+        .unwrap_or("#6366f1")
+        .trim()
+        .trim_start_matches('#');
+    let color = u32::from_str_radix(color_hex, 16).unwrap_or(0x6366F1);
+
+    let mut embed = serenity::all::CreateEmbed::new()
+        .title(body.title.trim())
+        .description(body.description.trim())
+        .color(color)
+        .timestamp(serenity::all::Timestamp::from(chrono::Utc::now()));
+
+    if let Some(img) = body.image_url.as_deref().map(str::trim).filter(|s| s.starts_with("http")) {
+        embed = embed.image(img);
+    }
+    if let Some(footer) = body.footer.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        embed = embed.footer(serenity::all::CreateEmbedFooter::new(footer));
+    }
+
+    let msg = serenity::all::CreateMessage::new().embed(embed);
+    serenity::all::ChannelId::new(ch_id)
+        .send_message(http.as_ref(), msg)
+        .await
+        .map_err(|e| AppError::BadRequest(format!("Gagal kirim ke Discord: {e}")))?;
+
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn get_mabar(
+    State(state): State<AppState>,
+    Path(guild_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let rows = db::get_mabar_sessions(&state.pool, &guild_id).await?;
+    Ok(Json(rows))
+}
+
+async fn close_mabar(
+    State(state): State<AppState>,
+    Path((guild_id, id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    if db::update_mabar_status(&state.pool, &guild_id, &id, "CLOSED").await? {
+        Ok(Json(json!({ "ok": true, "status": "CLOSED" })))
+    } else {
+        Err(AppError::NotFound(format!("Mabar {id}")))
+    }
+}
+
+async fn get_reaction_roles(
+    State(state): State<AppState>,
+    Path(guild_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let rows = db::get_reaction_role_menus(&state.pool, &guild_id).await?;
+    Ok(Json(rows))
+}
+
+async fn delete_reaction_role(
+    State(state): State<AppState>,
+    Path((guild_id, id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    if db::delete_reaction_role_menu(&state.pool, &guild_id, &id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(AppError::NotFound(format!("ReactionRole {id}")))
+    }
+}
+
+async fn get_ai_history(
+    State(state): State<AppState>,
+    Path(guild_id): Path<String>,
+    Query(q): Query<LimitQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let limit = q.limit.unwrap_or(40).clamp(1, 100);
+    let rows = db::get_ai_history(&state.pool, &guild_id, limit).await?;
+    Ok(Json(rows))
+}
+
+async fn reset_ai_history(
+    State(state): State<AppState>,
+    Path(guild_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let deleted = db::clear_ai_history(&state.pool, &guild_id).await?;
+    Ok(Json(json!({ "ok": true, "deleted": deleted })))
+}
+
 /// Embedded static asset handler (zero external CDN or disk read required)
 async fn static_handler(uri: Uri) -> impl IntoResponse {
     let path = uri.path().trim_start_matches('/');
@@ -293,6 +445,19 @@ pub fn build_router(state: AppState) -> Router {
         .route("/guilds/{guild_id}/warnings/{id}", delete(delete_warning))
         .route("/guilds/{guild_id}/leaderboard", get(get_leaderboard))
         .route("/guilds/{guild_id}/economy", get(get_economy))
+        .route("/guilds/{guild_id}/economy/adjust", post(adjust_economy))
+        .route("/guilds/{guild_id}/send-embed", post(send_embed))
+        .route("/guilds/{guild_id}/mabar", get(get_mabar))
+        .route("/guilds/{guild_id}/mabar/{id}/close", post(close_mabar))
+        .route("/guilds/{guild_id}/reaction-roles", get(get_reaction_roles))
+        .route(
+            "/guilds/{guild_id}/reaction-roles/{id}",
+            delete(delete_reaction_role),
+        )
+        .route(
+            "/guilds/{guild_id}/ai/history",
+            get(get_ai_history).delete(reset_ai_history),
+        )
         .route(
             "/guilds/{guild_id}/shop/items",
             get(get_shop_items).post(create_shop_item),

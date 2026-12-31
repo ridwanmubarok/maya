@@ -366,7 +366,11 @@ async fn delete_connector(
     State(state): State<AppState>,
     Path((guild_id, id)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, AppError> {
-    if connectors::delete_connector(&state.pool, &guild_id, &id).await? {
+    let deleted = connectors::delete_connector(&state.pool, &guild_id, &id).await?;
+    if let Ok(mut map) = state.connector_limits.lock() {
+        map.remove(&id);
+    }
+    if deleted {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(AppError::NotFound(format!("Connector {id}")))
@@ -398,6 +402,10 @@ pub fn guild_routes() -> Router<AppState> {
         .route(
             "/guilds/{guild_id}/connectors/{id}",
             put(update_connector).delete(delete_connector),
+        )
+        .route(
+            "/guilds/{guild_id}/connectors/{id}/delete",
+            post(delete_connector),
         )
         .route(
             "/guilds/{guild_id}/connectors/{id}/rotate",
