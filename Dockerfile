@@ -1,58 +1,35 @@
-# Build Stage
-FROM node:22-slim AS builder
+# ---- Build Stage (Maya Rust Engine + Embedded Compact Dashboard) ----
+FROM rust:1-slim-bookworm AS builder
 
-WORKDIR /usr/src/app
-
-# Install build dependencies for Prisma and native packages
+WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    openssl \
-    python3 \
-    make \
-    g++ \
+    pkg-config ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Cache dependency compilation
+COPY maya-rs/Cargo.toml maya-rs/Cargo.lock* ./
+RUN mkdir -p src static \
+    && echo 'fn main() {}' > src/main.rs \
+    && echo '<html></html>' > static/index.html \
+    && cargo build --release || true \
+    && rm -rf src static
+
+# Copy actual Rust sources & embedded minimalist dashboard
+COPY maya-rs/src ./src
+COPY maya-rs/static ./static
+RUN touch src/main.rs && cargo build --release
+
+# ---- Runtime Stage (~40 MB total image, zero Node.js) ----
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-COPY package*.json ./
-COPY prisma ./prisma/
-
-# Use --include=dev to guarantee all devDependencies (TypeScript, Prisma CLI) install cleanly
-RUN --mount=type=cache,target=/root/.npm \
-    npm install --include=dev
-
-COPY . .
-
-RUN npm run db:generate
-RUN npm run build
-
-# Prune devDependencies for clean production artifact
-RUN --mount=type=cache,target=/root/.npm \
-    npm prune --omit=dev
-
-# Production Stage
-FROM node:22-slim
-
-WORKDIR /usr/src/app
-
-# Install runtime dependencies for audio streaming (ffmpeg, python3, yt-dlp) and Prisma database client (openssl)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg \
-    python3 \
-    openssl \
-    ca-certificates \
-    curl \
-    && curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp \
-    && chmod a+rx /usr/local/bin/yt-dlp \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY package*.json ./
-COPY prisma ./prisma/
-
-# Copy dependencies, dist output, and assets directly from the builder stage
-COPY --from=builder /usr/src/app/node_modules ./node_modules
-COPY --from=builder /usr/src/app/dist ./dist
-COPY --from=builder /usr/src/app/bin ./bin
-COPY --from=builder /usr/src/app/assets ./assets
+WORKDIR /app
+COPY --from=builder /app/target/release/maya-rs /usr/local/bin/maya-rs
 
 EXPOSE 3000
+ENV RUST_LOG=maya_rs=info,tower_http=warn,serenity=warn
 
-CMD ["node", "dist/bot.js"]
+CMD ["maya-rs"]
