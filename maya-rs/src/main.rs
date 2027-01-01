@@ -34,12 +34,20 @@ async fn main() -> anyhow::Result<()> {
 
     let (events_tx, _) = broadcast::channel(128);
 
-    // Start background scheduler
-    let mut sched = scheduler::start_scheduler(pool.clone()).await?;
+    // Always build REST Http client if token exists; only open Gateway if bot_enabled
+    let mut discord_http = if !cfg.discord_token.is_empty() {
+        Some(Arc::new(serenity::http::Http::new(&cfg.discord_token)))
+    } else {
+        None
+    };
 
-    // Build & spawn Discord Gateway client if enabled and token provided
-    let mut discord_http = None;
     let bot_enabled = !cfg.disable_discord_bot && !cfg.discord_token.is_empty();
+    let mut sched = if bot_enabled {
+        Some(scheduler::start_scheduler(pool.clone()).await?)
+    } else {
+        None
+    };
+
     if bot_enabled {
         match bot::build_client(&cfg.discord_token, pool.clone(), events_tx.clone()).await {
             Ok(mut client) => {
@@ -55,14 +63,14 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     } else {
-        tracing::info!("Discord Gateway skipped (WEB_ONLY / empty DISCORD_TOKEN)");
+        tracing::info!("Discord Gateway handled by Node bot (REST Http client active for dashboard & connectors)");
     }
 
     let state = AppState {
         pool,
         dashboard_password: cfg.dashboard_password,
         public_base_url: cfg.public_base_url,
-        bot_enabled,
+        bot_enabled: !cfg.discord_token.is_empty(),
         started_at: chrono::Utc::now(),
         events_tx,
         discord_http,
@@ -78,7 +86,9 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 
-    let _ = sched.shutdown().await;
+    if let Some(mut s) = sched.take() {
+        let _ = s.shutdown().await;
+    }
     tracing::info!("maya-rs stopped cleanly");
     Ok(())
 }

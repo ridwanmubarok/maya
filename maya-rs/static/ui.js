@@ -162,4 +162,41 @@ window.UI = {
       ${img ? `<img class="embed-i" src="${this.esc(img)}" alt="">` : ''}
     </div>`;
   },
+
+  confirm({ title = 'Konfirmasi Aksi', message = '', confirmText = 'Ya, Lanjutkan', cancelText = 'Batal', danger = true } = {}) {
+    return new Promise(resolve => {
+      const bg = document.getElementById('confirm-bg');
+      const ico = document.getElementById('cf-ico');
+      const okBtn = document.getElementById('cf-ok');
+      const cancelBtn = document.getElementById('cf-cancel');
+
+      document.getElementById('cf-title').textContent = title;
+      document.getElementById('cf-desc').textContent = message;
+      okBtn.textContent = confirmText;
+      cancelBtn.textContent = cancelText;
+      okBtn.className = `btn btn-sm ${danger ? 'btn-danger' : 'btn-primary'}`;
+      ico.className = `confirm-ico${danger ? '' : ' accent'}`;
+      ico.innerHTML = this.icon(danger ? 'warn' : 'spark');
+
+      const finish = val => {
+        bg.classList.remove('open');
+        bg.onclick = null;
+        okBtn.onclick = null;
+        cancelBtn.onclick = null;
+        document.removeEventListener('keydown', onKey);
+        resolve(val);
+      };
+      const onKey = e => {
+        if (e.key === 'Escape') finish(false);
+        if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      };
+
+      bg.onclick = e => { if (e.target === bg) finish(false); };
+      cancelBtn.onclick = () => finish(false);
+      okBtn.onclick = () => finish(true);
+      document.addEventListener('keydown', onKey);
+      bg.classList.add('open');
+      setTimeout(() => okBtn.focus(), 20);
+    });
+  },
 };

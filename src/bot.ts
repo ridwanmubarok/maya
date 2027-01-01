@@ -111,8 +111,12 @@ const startBot = async () => {
     loadCommands();
     loadEvents();
 
-    // Start Web Dashboard & The Checkpoint Landing Server
-    startDashboard(client);
+    // Start Web Dashboard & The Checkpoint Landing Server (skipped when maya-rs serves port 3000)
+    if (process.env.DISABLE_DASHBOARD !== "true") {
+      startDashboard(client);
+    } else {
+      logger.info("Node dashboard dilewati (DISABLE_DASHBOARD=true) — dashboard dilayani oleh maya-rs.");
+    }
 
     const isBotDisabled = process.env.DISABLE_DISCORD_BOT === "true" || process.env.WEB_ONLY === "true";
     if (isBotDisabled) {

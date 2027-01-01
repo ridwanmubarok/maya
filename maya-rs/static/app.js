@@ -835,7 +835,12 @@ async function closeMabar(id) {
 }
 
 async function deleteReactionRole(id) {
-  if (!confirm('Hapus panel Reaction Role ini dari database?')) return;
+  const ok = await UI.confirm({
+    title: 'Hapus Panel Reaction Role',
+    message: 'Panel ini akan dihapus permanen dari database server.',
+    confirmText: 'Hapus Panel',
+  });
+  if (!ok) return;
   try {
     await api(`/api/guilds/${state.guildId}/reaction-roles/${encodeURIComponent(id)}`, { method: 'DELETE' });
     state.reactionRoles = state.reactionRoles.filter(r => r.id !== id);
@@ -864,7 +869,12 @@ async function submitAdjustRtk(e) {
 }
 
 async function resetAiHistory() {
-  if (!confirm('Hapus seluruh riwayat percakapan AI untuk server ini?')) return;
+  const ok = await UI.confirm({
+    title: 'Reset Memori AI',
+    message: 'Seluruh riwayat percakapan AI pada server ini akan dihapus permanen.',
+    confirmText: 'Reset Memori',
+  });
+  if (!ok) return;
   try {
     const res = await api(`/api/guilds/${state.guildId}/ai/history`, { method: 'DELETE' });
     state.aiHistory = [];
@@ -930,6 +940,12 @@ async function saveConfig() {
 }
 
 async function removeWarning(id) {
+  const ok = await UI.confirm({
+    title: `Hapus Warning #${id}`,
+    message: 'Catatan strike ini akan dihapus dari log moderasi server.',
+    confirmText: 'Hapus Strike',
+  });
+  if (!ok) return;
   try {
     await api(`/api/guilds/${state.guildId}/warnings/${id}`, { method: 'DELETE' });
     state.warnings = state.warnings.filter(w => w.id !== id);
@@ -967,6 +983,12 @@ async function submitNewItem(e) {
 }
 
 async function deleteShopItem(id) {
+  const ok = await UI.confirm({
+    title: 'Hapus Item Katalog',
+    message: 'Item ini akan dihapus dari katalog shop server.',
+    confirmText: 'Hapus Item',
+  });
+  if (!ok) return;
   try {
     await api(`/api/guilds/${state.guildId}/shop/items/${id}`, { method: 'DELETE' });
     state.shopItems = state.shopItems.filter(it => it.id !== id);
@@ -1046,6 +1068,13 @@ async function toggleConnector(id, enabled) {
 }
 
 async function rotateConnector(id) {
+  const ok = await UI.confirm({
+    title: 'Rotasi Secret Key',
+    message: 'Key lama akan langsung tidak berlaku dan kamu perlu memperbarui Secrets Store di Roblox.',
+    confirmText: 'Rotasi Key',
+    danger: false,
+  });
+  if (!ok) return;
   try {
     const res = await api(`/api/guilds/${state.guildId}/connectors/${encodeURIComponent(id)}/rotate`, { method: 'POST' });
     const idx = state.connectors.findIndex(x => x.id === id);
@@ -1059,7 +1088,12 @@ async function rotateConnector(id) {
 }
 
 async function deleteConnector(id) {
-  if (!confirm('Hapus Game Connector ini beserta seluruh log event-nya?')) return;
+  const ok = await UI.confirm({
+    title: 'Hapus Game Connector',
+    message: 'Connector ini beserta seluruh log event masuknya akan dihapus permanen.',
+    confirmText: 'Hapus Connector',
+  });
+  if (!ok) return;
   try {
     await api(`/api/guilds/${state.guildId}/connectors/${encodeURIComponent(id)}/delete`, { method: 'POST' });
     state.connectors = state.connectors.filter(x => x.id !== id);

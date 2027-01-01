@@ -118,6 +118,23 @@
     </form>
   </div>
 
+  <!-- Reusable Confirmation Dialog -->
+  <div class="overlay center" id="confirm-bg" style="z-index:95" role="dialog" aria-modal="true" aria-labelledby="cf-title">
+    <div class="modal modal-pad" style="width:min(390px,92vw)">
+      <div class="confirm-hd">
+        <div class="confirm-ico" id="cf-ico"></div>
+        <div>
+          <div class="confirm-t" id="cf-title">Konfirmasi</div>
+          <div class="confirm-d" id="cf-desc"></div>
+        </div>
+      </div>
+      <div class="confirm-ft">
+        <button class="btn btn-ghost btn-sm" type="button" id="cf-cancel">Batal</button>
+        <button class="btn btn-danger btn-sm" type="button" id="cf-ok">Hapus</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast"></div>
   <script src="/ui.js"></script>
   <script src="/app.js"></script>
