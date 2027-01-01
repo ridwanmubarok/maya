@@ -50,7 +50,7 @@ COPY --from=node-builder /usr/src/app/dist ./dist
 COPY --from=node-builder /usr/src/app/bin ./bin
 COPY --from=node-builder /usr/src/app/assets ./assets
 
-RUN printf '#!/bin/sh\nset -e\nDISABLE_DISCORD_BOT=true maya-rs &\nMAYA_RS_PID=$!\ntrap "kill $MAYA_RS_PID 2>/dev/null || true" INT TERM\nDISABLE_DASHBOARD=true exec node dist/bot.js\n' > /usr/local/bin/start-maya.sh \
+RUN printf '#!/bin/sh\nset -e\nPORT=3001 DISABLE_DISCORD_BOT=true maya-rs &\nMAYA_RS_PID=$!\ntrap "kill $MAYA_RS_PID 2>/dev/null || true" INT TERM\nMAYA_RS_PORT=3001 exec node dist/bot.js\n' > /usr/local/bin/start-maya.sh \
     && chmod +x /usr/local/bin/start-maya.sh
 
 EXPOSE 3000

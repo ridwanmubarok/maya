@@ -48,6 +48,53 @@ import { getXpRequiredForNextLevel } from "./levelingManager";
 import { bonfireManager } from "./bonfireManager";
 
 const app = express();
+
+// Proxy /dashboard, Rust Control Plane APIs & Game Connectors to local maya-rs engine
+const MAYA_RS_PORT = Number(process.env.MAYA_RS_PORT || 0);
+if (MAYA_RS_PORT > 0) {
+  const isRustRoute = (p: string) =>
+    p === "/dashboard" ||
+    p.startsWith("/dashboard/") ||
+    p === "/admin" ||
+    p.startsWith("/admin/") ||
+    p === "/styles.css" ||
+    p === "/ui.js" ||
+    p === "/app.js" ||
+    p === "/api/health" ||
+    p === "/api/auth/verify" ||
+    p === "/api/events" ||
+    p === "/api/guilds" ||
+    p.startsWith("/api/guilds/") ||
+    p.startsWith("/api/connectors/");
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (!isRustRoute(req.path)) return next();
+
+    const proxyReq = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: MAYA_RS_PORT,
+        path: req.originalUrl,
+        method: req.method,
+        headers: { ...req.headers, host: `127.0.0.1:${MAYA_RS_PORT}` },
+      },
+      (proxyRes) => {
+        res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+        proxyRes.pipe(res);
+      }
+    );
+
+    proxyReq.on("error", (err) => {
+      logger.error("Proxy ke maya-rs gagal:", err.message);
+      if (!res.headersSent) {
+        res.status(502).json({ error: "Maya Control Plane (maya-rs) sedang startup, coba refresh sebentar." });
+      }
+    });
+
+    req.pipe(proxyReq);
+  });
+}
+
 app.use(express.json({ limit: "25mb" }));
 app.use(express.urlencoded({ limit: "25mb", extended: true }));
 
